@@ -33,9 +33,16 @@ from studio.dat_format import (
 )
 from studio.emulator import InteractiveSession
 from studio.frames_codec import (
+    CAMERA_HEIGHT,
+    CAMERA_WIDTH,
+    STOCK_LANDSCAPE_PATH,
+    image_to_jpeg_bytes,
     image_to_png_bytes,
+    load_stock_landscape,
     make_test_photo,
     pack_custom_frm,
+    prepare_camera_image,
+    render_film_look_preview,
     render_kodak_frame_preview,
     render_pixel_fx_preview,
 )
@@ -100,11 +107,16 @@ class VerifyRequest(BaseModel):
 
 
 class PreviewRequest(BaseModel):
-    mode: str = "kodak"  # kodak | pixel | both
+    mode: str = "pipeline"  # original | film | pixel | kodak | both | pipeline
+    film_cfg: Optional[Dict[str, Any]] = None
+    grain_override: Optional[int] = None
     frame_cfg: Optional[Dict[str, Any]] = None
     palette: Optional[Dict[str, Any]] = None
     seed: Optional[int] = None
     sequential_num: int = 42
+    source: str = "stock"  # stock | upload | synthetic
+    fit_mode: str = "cover"  # cover | contain
+    output_format: str = "png"  # png | jpeg
     image_b64: Optional[str] = None
 
 
@@ -320,22 +332,109 @@ def api_download(build_id: str, filename: str) -> FileResponse:
     return FileResponse(target, filename=filename)
 
 
+@app.get("/api/preview/stock-info")
+def api_preview_stock_info() -> Dict[str, Any]:
+    return {
+        "width": CAMERA_WIDTH,
+        "height": CAMERA_HEIGHT,
+        "aspect": "4:3",
+        "source": "stock_ai_landscape" if STOCK_LANDSCAPE_PATH.is_file() else "synthetic_fallback",
+        "filename": STOCK_LANDSCAPE_PATH.name,
+        "exists": STOCK_LANDSCAPE_PATH.is_file(),
+    }
+
+
+@app.get("/api/preview/stock-image")
+def api_preview_stock_image() -> Response:
+    if STOCK_LANDSCAPE_PATH.is_file():
+        return FileResponse(
+            STOCK_LANDSCAPE_PATH,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    img = load_stock_landscape()
+    return Response(content=image_to_png_bytes(img), media_type="image/png")
+
+
+@app.post("/api/preview/convert-upload")
+async def api_preview_convert_upload(
+    file: UploadFile = File(...),
+    fit_mode: str = Form("cover"),
+) -> Dict[str, Any]:
+    raw = await file.read(20 * 1024 * 1024 + 1)
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Image exceeds 20 MiB upload limit.")
+    try:
+        src = Image.open(io.BytesIO(raw))
+        src.load()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not decode image: {exc}") from exc
+
+    cam_img, info = prepare_camera_image(src, CAMERA_WIDTH, CAMERA_HEIGHT, fit=fit_mode)
+    info["source"] = "upload"
+    info["filename"] = file.filename or "upload.jpg"
+    jpeg = image_to_jpeg_bytes(cam_img, quality=92)
+    b64 = base64.b64encode(jpeg).decode("ascii")
+    return {
+        "image_b64": b64,
+        "data_url": f"data:image/jpeg;base64,{b64}",
+        "mime_type": "image/jpeg",
+        "image_info": info,
+    }
+
+
 @app.post("/api/preview/frame")
 def api_preview_frame(req: PreviewRequest) -> Dict[str, Any]:
     if req.image_b64:
         raw = base64.b64decode(req.image_b64.split(",", 1)[-1])
-        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        src = Image.open(io.BytesIO(raw))
+        img, img_info = prepare_camera_image(src, CAMERA_WIDTH, CAMERA_HEIGHT, fit=req.fit_mode)
+        img_info["source"] = "upload"
+    elif req.source == "synthetic":
+        img = make_test_photo(CAMERA_WIDTH, CAMERA_HEIGHT)
+        img_info = {
+            "source": "synthetic",
+            "original_width": CAMERA_WIDTH,
+            "original_height": CAMERA_HEIGHT,
+            "camera_width": CAMERA_WIDTH,
+            "camera_height": CAMERA_HEIGHT,
+            "fit_mode": req.fit_mode,
+            "was_converted": False,
+        }
     else:
-        img = make_test_photo(800, 600)
+        img = load_stock_landscape()
+        img_info = {
+            "source": "stock",
+            "original_width": CAMERA_WIDTH,
+            "original_height": CAMERA_HEIGHT,
+            "camera_width": CAMERA_WIDTH,
+            "camera_height": CAMERA_HEIGHT,
+            "fit_mode": req.fit_mode,
+            "was_converted": False,
+        }
 
     meta: Dict[str, Any] = {}
-    if req.mode in ("pixel", "both") and req.palette:
+    if req.mode in ("film", "both", "pipeline") and req.film_cfg:
+        img = render_film_look_preview(img, req.film_cfg, grain_override=req.grain_override, seed=req.seed)
+    if req.mode in ("pixel", "both", "pipeline") and req.palette:
         img = render_pixel_fx_preview(img, req.palette)
-    if req.mode in ("kodak", "both") and req.frame_cfg:
+    if req.mode in ("kodak", "both", "pipeline") and req.frame_cfg:
         img, meta = render_kodak_frame_preview(img, req.frame_cfg, seed=req.seed, sequential_num=req.sequential_num)
 
-    png = image_to_png_bytes(img)
-    return {"png_b64": base64.b64encode(png).decode("ascii"), "meta": meta}
+    if req.output_format.lower() == "jpeg":
+        raw_out = image_to_jpeg_bytes(img, quality=92)
+        mime = "image/jpeg"
+    else:
+        raw_out = image_to_png_bytes(img)
+        mime = "image/png"
+    b64 = base64.b64encode(raw_out).decode("ascii")
+    return {
+        "png_b64": b64,
+        "data_url": f"data:{mime};base64,{b64}",
+        "mime_type": mime,
+        "image_info": img_info,
+        "meta": meta,
+    }
 
 
 @app.post("/api/frames/pack-frm")

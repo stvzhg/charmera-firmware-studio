@@ -52,7 +52,7 @@ charmera-firmware-studio/
 │   ├── fingerprint.py               # Multi-region SHA/SUM32 & sensor-table firmware verifier
 │   ├── server.py                    # FastAPI REST API + static GUI server
 │   └── cli.py                       # CLI commands (serve, build, verify, detect, fingerprint, profile-dump, identify)
-├── web/                             # React + TypeScript + Vite Studio GUI (7 tabs)
+├── web/                             # React + TypeScript + Vite Studio GUI (8 tabs)
 └── tests/                           # Automated pytest suite across v006, v008_test & v012
 ```
 
@@ -94,15 +94,16 @@ charmera-firmware-studio/
 
 ---
 
-## 4. Studio GUI (`web/` — 7 Tabs)
+## 4. Studio GUI (`web/` — 8 Tabs)
 
 1. **Builder:** Target cards (`v006`, `v008_test`, `v012`, `Millennium` + custom), Build All 1987 batch mode, inline `PICT*.JPG` sensor identifier & user-uploaded `.bin` SHA fingerprint check, modular feature toggles, `.bss` gauge (`XX KB / 64 KB`), 1-click Compile & Verify, bundle downloads.
 2. **Detect & Verify FW:** Multi-source Camera Version Detector (USB/mounted SD card scan incl. Buildwin clone warning, `DCIM/` folder scan, multi-photo/AVI dropzone, `SENSOR.TXT` I²C probe decoder) + Firmware Fingerprint & SHA Checker (multi-region SHA-256/SHA-1/`SUM32`, sensor init table hash, stock/raw/modified/Buildwin verdict, stage verified `.bin` straight into Builder).
-3. **Filter Lab:** Browse/edit 16 built-in + custom film looks & custom Bayer pixel palettes with live preview.
-4. **Frame & Random Stamp Studio:** Kodak film rebates, pixel frames (`PIXEL_KODAK_FILM`, `PIXEL_HANDHELD`), stock `GP+` frames (`STRIP`, `DESKTOP`, `STICKERS`, `1987`), PNG upload to `.FRM`/`GPZP`, random stamp config + **Roll Random Stamp** live preview.
-5. **Interactive Emulator:** Virtual Charmera body with real Unicorn `160×80` `RGB565` LCD, clickable buttons (`SHUTTER`, `UP`, `DOWN`, `PLAY`, `POWER`), full `GP420` capture button, ISP register trace, instruction counts, and live `HACKLOG.TXT`.
-6. **Verification Suite:** Run 6-stage verification across one or all targets with pass/fail cards, Capstone disassembly, NOR flash diff, mismatch guard proof, and 8-shot random stamp gallery.
-7. **Millennium Profiler:** Upload future 2 MiB SPI dump, inspect `SPII`/sensor/`GP+`, extract exclusive assets, run anchor-matching symbol mapping with confidence table, and register custom profile.
+3. **Preview Studio:** Full native `1440×1080` (`4:3`) live pipeline preview combining Film Looks, Grain, Bayer Pixelizer, and Kodak/Pixel Frames using either the bundled AI-generated stock landscape (`1440×1080`) or any user-uploaded image (auto EXIF-oriented & converted to `1440×1080` cover/contain), with `Filtered` / `Original` / `Side-by-Side` compare and PNG export.
+4. **Filter Lab:** Browse/edit 16 built-in + custom film looks & custom Bayer pixel palettes with live `1440×1080` preview (Stock AI Landscape or uploaded image; `Film Look` / `Bayer Pixel` / `Film + Pixel` / `Original`).
+5. **Frame & Random Stamp Studio:** Kodak film rebates, pixel frames (`PIXEL_KODAK_FILM`, `PIXEL_HANDHELD`), stock `GP+` frames (`STRIP`, `DESKTOP`, `STICKERS`, `1987`), PNG upload to `.FRM`/`GPZP`, random stamp config + **Roll Random Stamp** live `1440×1080` preview on Stock AI Landscape or uploaded image with optional Film Look overlay.
+6. **Interactive Emulator:** Virtual Charmera body with real Unicorn `160×80` `RGB565` LCD, clickable buttons (`SHUTTER`, `UP`, `DOWN`, `PLAY`, `POWER`), full `GP420` capture button, ISP register trace, instruction counts, and live `HACKLOG.TXT`.
+7. **Verification Suite:** Run 6-stage verification across one or all targets with pass/fail cards, Capstone disassembly, NOR flash diff, mismatch guard proof, and 8-shot random stamp gallery.
+8. **Millennium Profiler:** Upload future 2 MiB SPI dump, inspect `SPII`/sensor/`GP+`, extract exclusive assets, run anchor-matching symbol mapping with confidence table, and register custom profile.
 
 ---
 
@@ -116,5 +117,6 @@ charmera-firmware-studio/
 - [x] Step 6: Build React+Vite Studio GUI (`web/`) & run `npm run build` (0 TS errors, 175.53 kB bundle)
 - [x] Step 7a: Run full `.venv/bin/pytest -v` matrix (20/20 passed across `v006_sp140a`, `v008_sp140a`, `v012_ov9732`, UVC webcam builds, 6-stage Unicorn verification, codecs, profiler, API)
 - [x] Step 7b: Add Camera Version Detector (`photo_id.py`, `camera_detect.py`) & Firmware Fingerprint Checker (`fingerprint.py`), **Detect & Verify FW** tab, CLI `detect`/`fingerprint` commands, and Builder staged-ROM check (30/30 pytest passed)
-- [ ] Step 7c: Live browser visual QA (waiting on Chrome remote debugging permission)
-- [x] Step 7d: Update workspace indexes & publish public GitHub repo `stvzhg/charmera-firmware-studio`
+- [x] Step 7c: Add native `1440×1080` **Preview Studio** tab, bundled AI-generated stock landscape (`studio/assets/stock_landscape_1440x1080.jpg`), user image upload converter, and fast Pillow film/pixel/frame pipeline (34/34 pytest passed)
+- [ ] Step 7d: Live browser visual QA (waiting on Chrome remote debugging permission)
+- [x] Step 7e: Update workspace indexes & publish public GitHub repo `stvzhg/charmera-firmware-studio`

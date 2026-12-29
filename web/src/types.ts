@@ -221,3 +221,22 @@ export interface StagedBaseRom {
   filename: string;
   report: FirmwareFingerprintReport;
 }
+
+export interface PreviewImageInfo {
+  source: "stock" | "upload" | "synthetic";
+  original_width: number;
+  original_height: number;
+  camera_width: number;
+  camera_height: number;
+  fit_mode: "cover" | "contain";
+  was_converted: boolean;
+  filename?: string;
+}
+
+export interface UploadedPreviewAsset {
+  filename: string;
+  file: File;
+  image_b64: string;
+  data_url: string;
+  image_info: PreviewImageInfo;
+}

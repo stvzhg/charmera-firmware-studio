@@ -4,6 +4,20 @@ All notable changes to **Charmera Firmware Studio** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-29
+
+### Added
+- **Native `1440×1080` Preview Studio (`PreviewPage.tsx`, `PreviewSourceBar.tsx`):**
+  - Bundled photorealistic AI-generated golden-hour lakeside landscape at exact native Kodak Charmera resolution (`studio/assets/stock_landscape_1440x1080.jpg`, `1440×1080` 4:3 RGB).
+  - User image upload converter (`POST /api/preview/convert-upload`) with automatic EXIF orientation and `Fill 4:3 Crop` (`cover`) / `Fit with Letterbox` (`contain`) conversion to `1440×1080`.
+  - Shared image source bar across **Preview Studio** (8th tab), **Filter Lab**, and **Frame Studio** with `Filtered` / `Original` / `Side-by-Side` comparison and lossless `1440×1080` PNG export.
+- **Upgraded preview renderer (`studio/frames_codec.py`):**
+  - Added `prepare_camera_image`, `load_stock_landscape`, and `render_film_look_preview` (fast YCbCr LUT mirroring `film_looks.c` EV, S-curve contrast, fade, WB, U/V offsets & gains, sharpness, and film grain).
+  - Optimized `render_pixel_fx_preview` with C-backed Pillow (`BOX` downsample + tiled Bayer + `quantize` + `NEAREST` upscale) so `1440×1080` renders stay fast.
+  - Scaled `render_kodak_frame_preview` proportionally to input resolution (`w / 800.0`) so both `800×600` and native `1440×1080` previews render crisp frames, sprockets, DX barcodes, and stamps.
+- **API:** Added `GET /api/preview/stock-info`, `GET /api/preview/stock-image`, `POST /api/preview/convert-upload`, and extended `POST /api/preview/frame` with `mode="pipeline"`, `film_cfg`, `grain_override`, `source`, `fit_mode`, and `output_format`.
+- **Tests:** Added `tests/test_preview_studio.py` (34/34 tests passing).
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

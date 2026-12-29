@@ -1,10 +1,18 @@
 import { useEffect, useState } from "react";
 import { renderPreview } from "../api";
-import type { KodakFrameCfg } from "../types";
+import PreviewSourceBar from "../components/PreviewSourceBar";
+import type { FilmLook, KodakFrameCfg, UploadedPreviewAsset } from "../types";
 
 interface Props {
+  films: FilmLook[];
   kodakFrames: KodakFrameCfg[];
   setKodakFrames: (f: KodakFrameCfg[]) => void;
+  previewSource: "stock" | "upload";
+  setPreviewSource: (src: "stock" | "upload") => void;
+  uploadedPreview: UploadedPreviewAsset | null;
+  setUploadedPreview: (asset: UploadedPreviewAsset | null) => void;
+  fitMode: "cover" | "contain";
+  setFitMode: (mode: "cover" | "contain") => void;
 }
 
 const STYLE_OPTIONS = [
@@ -24,21 +32,42 @@ const STAMP_OPTIONS = [
   { value: 4, label: "Random Retro '87–'99 Date" },
 ];
 
-export default function FrameStudioPage({ kodakFrames, setKodakFrames }: Props) {
+export default function FrameStudioPage({
+  films,
+  kodakFrames,
+  setKodakFrames,
+  previewSource,
+  setPreviewSource,
+  uploadedPreview,
+  setUploadedPreview,
+  fitMode,
+  setFitMode,
+}: Props) {
   const [idx, setIdx] = useState(0);
+  const [filmOverlayIdx, setFilmOverlayIdx] = useState(-1);
   const [seed, setSeed] = useState(1987);
-  const [previewPng, setPreviewPng] = useState("");
+  const [previewUrl, setPreviewUrl] = useState("");
   const [meta, setMeta] = useState<Record<string, unknown>>({});
 
   const cur = kodakFrames[idx];
+  const usingUpload = previewSource === "upload" && uploadedPreview !== null;
 
   useEffect(() => {
     if (!cur) return;
     let alive = true;
-    renderPreview({ mode: "kodak", frame_cfg: cur, seed })
+    renderPreview({
+      mode: "pipeline",
+      film_cfg: filmOverlayIdx >= 0 ? films[filmOverlayIdx] : undefined,
+      frame_cfg: cur,
+      seed,
+      source: usingUpload ? "upload" : "stock",
+      fit_mode: fitMode,
+      output_format: "jpeg",
+      image_b64: usingUpload ? uploadedPreview.image_b64 : undefined,
+    })
       .then((res) => {
         if (alive) {
-          setPreviewPng(`data:image/png;base64,${res.png_b64}`);
+          setPreviewUrl(res.data_url);
           setMeta(res.meta);
         }
       })
@@ -46,7 +75,7 @@ export default function FrameStudioPage({ kodakFrames, setKodakFrames }: Props) 
     return () => {
       alive = false;
     };
-  }, [cur, seed]);
+  }, [cur, seed, filmOverlayIdx, films, usingUpload, uploadedPreview, fitMode]);
 
   const updateCur = (patch: Partial<KodakFrameCfg>) => {
     setKodakFrames(kodakFrames.map((f, i) => (i === idx ? { ...f, ...patch } : f)));
@@ -72,7 +101,16 @@ export default function FrameStudioPage({ kodakFrames, setKodakFrames }: Props) 
   };
 
   return (
-    <div className="grid-2">
+    <div>
+      <PreviewSourceBar
+        previewSource={previewSource}
+        setPreviewSource={setPreviewSource}
+        uploadedPreview={uploadedPreview}
+        setUploadedPreview={setUploadedPreview}
+        fitMode={fitMode}
+        setFitMode={setFitMode}
+      />
+      <div className="grid-2">
       <div className="card">
         <h2>
           <span>Kodak Film & Pixel Frame Designer ({kodakFrames.length} / 16)</span>
@@ -226,9 +264,23 @@ export default function FrameStudioPage({ kodakFrames, setKodakFrames }: Props) 
       </div>
 
       <div className="card">
-        <h2>Live Kodak Frame Preview (800×600)</h2>
-        {previewPng ? (
-          <img src={previewPng} alt="Kodak film frame preview" className="preview-img" />
+        <h2>
+          <span>Live Kodak Frame Preview (1440×1080)</span>
+          <select
+            value={filmOverlayIdx}
+            onChange={(e) => setFilmOverlayIdx(Number(e.target.value))}
+            style={{ fontSize: 11, padding: "4px 8px" }}
+          >
+            <option value={-1}>No Film Look</option>
+            {films.map((f, i) => (
+              <option key={i} value={i}>
+                Film: {f.name}
+              </option>
+            ))}
+          </select>
+        </h2>
+        {previewUrl ? (
+          <img src={previewUrl} alt="Kodak film frame preview (1440x1080)" className="preview-img" />
         ) : (
           <p style={{ color: "var(--muted)" }}>Rendering preview...</p>
         )}
@@ -237,6 +289,7 @@ export default function FrameStudioPage({ kodakFrames, setKodakFrames }: Props) 
           Stock GP+ frames (`STRIP`, `DESKTOP`, `STICKERS`, `1987`) remain available alongside these presets.
         </div>
       </div>
+    </div>
     </div>
   );
 }

@@ -1,34 +1,67 @@
 import { useEffect, useState } from "react";
 import { renderPreview } from "../api";
-import type { FilmLook, PixelPalette } from "../types";
+import PreviewSourceBar from "../components/PreviewSourceBar";
+import type { FilmLook, PixelPalette, UploadedPreviewAsset } from "../types";
 
 interface Props {
   films: FilmLook[];
   setFilms: (f: FilmLook[]) => void;
   palettes: PixelPalette[];
   setPalettes: (p: PixelPalette[]) => void;
+  previewSource: "stock" | "upload";
+  setPreviewSource: (src: "stock" | "upload") => void;
+  uploadedPreview: UploadedPreviewAsset | null;
+  setUploadedPreview: (asset: UploadedPreviewAsset | null) => void;
+  fitMode: "cover" | "contain";
+  setFitMode: (mode: "cover" | "contain") => void;
 }
 
-export default function FilterLabPage({ films, setFilms, palettes, setPalettes }: Props) {
+export default function FilterLabPage({
+  films,
+  setFilms,
+  palettes,
+  setPalettes,
+  previewSource,
+  setPreviewSource,
+  uploadedPreview,
+  setUploadedPreview,
+  fitMode,
+  setFitMode,
+}: Props) {
   const [filmIdx, setFilmIdx] = useState(0);
   const [palIdx, setPalIdx] = useState(0);
-  const [previewPng, setPreviewPng] = useState("");
+  const [previewMode, setPreviewMode] = useState<"film" | "pixel" | "both" | "original">("both");
+  const [previewUrl, setPreviewUrl] = useState("");
 
   const curPal = palettes[palIdx];
   const curFilm = films[filmIdx];
+  const usingUpload = previewSource === "upload" && uploadedPreview !== null;
 
   useEffect(() => {
-    if (!curPal) return;
+    if (previewMode === "original") {
+      setPreviewUrl(usingUpload ? uploadedPreview.data_url : "/api/preview/stock-image");
+      return;
+    }
+    if ((previewMode === "pixel" || previewMode === "both") && !curPal) return;
+    if ((previewMode === "film" || previewMode === "both") && !curFilm) return;
     let alive = true;
-    renderPreview({ mode: "pixel", palette: curPal })
+    renderPreview({
+      mode: previewMode === "both" ? "pipeline" : previewMode,
+      film_cfg: previewMode === "film" || previewMode === "both" ? curFilm : undefined,
+      palette: previewMode === "pixel" || previewMode === "both" ? curPal : undefined,
+      source: usingUpload ? "upload" : "stock",
+      fit_mode: fitMode,
+      output_format: "jpeg",
+      image_b64: usingUpload ? uploadedPreview.image_b64 : undefined,
+    })
       .then((res) => {
-        if (alive) setPreviewPng(`data:image/png;base64,${res.png_b64}`);
+        if (alive) setPreviewUrl(res.data_url);
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [curPal]);
+  }, [curPal, curFilm, previewMode, usingUpload, uploadedPreview, fitMode]);
 
   const updateFilm = (patch: Partial<FilmLook>) => {
     setFilms(films.map((f, i) => (i === filmIdx ? { ...f, ...patch } : f)));
@@ -72,7 +105,16 @@ export default function FilterLabPage({ films, setFilms, palettes, setPalettes }
   };
 
   return (
-    <div className="grid-2">
+    <div>
+      <PreviewSourceBar
+        previewSource={previewSource}
+        setPreviewSource={setPreviewSource}
+        uploadedPreview={uploadedPreview}
+        setUploadedPreview={setUploadedPreview}
+        fitMode={fitMode}
+        setFitMode={setFitMode}
+      />
+      <div className="grid-2">
       <div className="card">
         <h2>
           <span>Film Looks ({films.length} / 24)</span>
@@ -276,10 +318,29 @@ export default function FilterLabPage({ films, setFilms, palettes, setPalettes }
                 ))}
               </div>
             </div>
-            {previewPng && <img src={previewPng} alt="Pixel filter preview" className="preview-img" />}
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+              {([
+                ["film", "Film Look"],
+                ["pixel", "Bayer Pixel"],
+                ["both", "Film + Pixel"],
+                ["original", "Original"],
+              ] as const).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`btn ${previewMode === m ? "primary" : ""}`}
+                  style={{ padding: "5px 10px", fontSize: 11 }}
+                  onClick={() => setPreviewMode(m)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {previewUrl && <img src={previewUrl} alt="Filter preview (1440x1080)" className="preview-img" />}
           </>
         )}
       </div>
+    </div>
     </div>
   );
 }

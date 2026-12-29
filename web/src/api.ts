@@ -5,6 +5,7 @@ import type {
   FirmwareFingerprintReport,
   KodakFrameCfg,
   PixelPalette,
+  PreviewImageInfo,
   ProfileSummary,
   SensorTxtReport,
   UsbDetectReport,
@@ -138,12 +139,44 @@ export async function runVerify(buildId: string): Promise<VerifyReport> {
   return r.json();
 }
 
+export async function convertPreviewUpload(
+  file: File,
+  fitMode: "cover" | "contain" = "cover",
+): Promise<{
+  image_b64: string;
+  data_url: string;
+  mime_type: string;
+  image_info: PreviewImageInfo;
+}> {
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("fit_mode", fitMode);
+  const r = await fetch("/api/preview/convert-upload", { method: "POST", body: fd });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "Image conversion failed");
+  }
+  return r.json();
+}
+
 export async function renderPreview(payload: {
-  mode: "kodak" | "pixel" | "both";
+  mode: "original" | "film" | "kodak" | "pixel" | "both" | "pipeline";
+  film_cfg?: FilmLook;
+  grain_override?: number;
   frame_cfg?: KodakFrameCfg;
   palette?: PixelPalette;
   seed?: number;
-}): Promise<{ png_b64: string; meta: Record<string, unknown> }> {
+  source?: "stock" | "upload" | "synthetic";
+  fit_mode?: "cover" | "contain";
+  output_format?: "png" | "jpeg";
+  image_b64?: string;
+}): Promise<{
+  png_b64: string;
+  data_url: string;
+  mime_type: string;
+  image_info: PreviewImageInfo;
+  meta: Record<string, unknown>;
+}> {
   const r = await fetch("/api/preview/frame", {
     method: "POST",
     headers: jsonHeaders,

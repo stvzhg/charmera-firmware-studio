@@ -15,9 +15,15 @@ import io
 import random
 import struct
 import zlib
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFont, ImageOps
+
+CAMERA_WIDTH = 1440
+CAMERA_HEIGHT = 1080
+STOCK_LANDSCAPE_PATH = Path(__file__).resolve().parent / "assets" / "stock_landscape_1440x1080.jpg"
 
 from studio.dat_format import (
     STAMP_NONE,
@@ -316,11 +322,144 @@ def unpack_custom_frm(data: bytes) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Camera resolution conversion & Stock AI landscape loader
+# ---------------------------------------------------------------------------
+
+_WB_SHIFTS = {
+    0: (0, 0),    # Auto
+    1: (-2, 4),   # Daylight (warm)
+    2: (-5, 8),   # Cloudy (warmer)
+    3: (8, -6),   # Tungsten (cool)
+    4: (4, -3),   # Fluorescent
+}
+
+
+def prepare_camera_image(
+    img: Image.Image,
+    width: int = CAMERA_WIDTH,
+    height: int = CAMERA_HEIGHT,
+    fit: str = "cover",
+) -> Tuple[Image.Image, Dict[str, Any]]:
+    """EXIF-transpose and convert any user image to exact Charmera resolution (1440x1080)."""
+    oriented = ImageOps.exif_transpose(img).convert("RGB")
+    orig_w, orig_h = oriented.size
+    was_converted = (orig_w, orig_h) != (width, height)
+    fit_mode = fit if fit in ("cover", "contain") else "cover"
+
+    if not was_converted:
+        out = oriented
+    elif fit_mode == "contain":
+        out = ImageOps.pad(oriented, (width, height), method=Image.Resampling.LANCZOS, color=(12, 12, 14))
+    else:
+        out = ImageOps.fit(oriented, (width, height), method=Image.Resampling.LANCZOS)
+
+    return out, {
+        "original_width": orig_w,
+        "original_height": orig_h,
+        "camera_width": width,
+        "camera_height": height,
+        "fit_mode": fit_mode,
+        "was_converted": was_converted,
+    }
+
+
+@lru_cache(maxsize=1)
+def _load_stock_landscape_cached() -> Image.Image:
+    if STOCK_LANDSCAPE_PATH.is_file():
+        with Image.open(STOCK_LANDSCAPE_PATH) as im:
+            out, _ = prepare_camera_image(im, CAMERA_WIDTH, CAMERA_HEIGHT, fit="cover")
+            return out
+    return make_test_photo(CAMERA_WIDTH, CAMERA_HEIGHT)
+
+
+def load_stock_landscape() -> Image.Image:
+    """Return a copy of the bundled native 1440x1080 stock AI landscape image."""
+    return _load_stock_landscape_cached().copy()
+
+
+def _make_grain_tile(size: int = 128, seed: int = 1987) -> Tuple[Image.Image, Image.Image]:
+    """Build deterministic positive/negative 8-bit grain noise tiles."""
+    rng = random.Random(seed)
+    pos = bytearray(size * size)
+    neg = bytearray(size * size)
+    for i in range(size * size):
+        # Triangular-ish distribution around 0 for natural film grain
+        n = (rng.randint(-127, 127) + rng.randint(-127, 127)) >> 1
+        if n >= 0:
+            pos[i] = n
+        else:
+            neg[i] = -n
+    return Image.frombytes("L", (size, size), bytes(pos)), Image.frombytes("L", (size, size), bytes(neg))
+
+
+def _tile_l_image(tile: Image.Image, width: int, height: int) -> Image.Image:
+    tw, th = tile.size
+    out = Image.new("L", (width, height))
+    for y in range(0, height, th):
+        for x in range(0, width, tw):
+            out.paste(tile, (x, y))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Fast Python preview renderer (instant GUI preview before full Unicorn run)
 # ---------------------------------------------------------------------------
 
+def render_film_look_preview(
+    img: Image.Image,
+    film_cfg: Dict[str, Any],
+    grain_override: Optional[int] = None,
+    seed: Optional[int] = None,
+) -> Image.Image:
+    """Simulate firmware/mods/film_looks.c ISP look controls in fast C-backed Pillow."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+
+    ev_step = int(film_cfg.get("ev_step", 6))
+    contrast = max(-100, min(100, int(film_cfg.get("contrast", 0))))
+    fade = max(0, min(64, int(film_cfg.get("fade", 0))))
+    wb = int(film_cfg.get("wb", 0))
+    u_off = int(film_cfg.get("u_off", 0))
+    v_off = int(film_cfg.get("v_off", 0))
+    u_gain = max(0, min(127, int(film_cfg.get("u_gain", 32))))
+    v_gain = max(0, min(127, int(film_cfg.get("v_gain", 32))))
+    sharpness = int(film_cfg.get("sharpness", 0))
+    grain = max(0, min(64, int(grain_override if grain_override is not None else film_cfg.get("grain", 0))))
+
+    ev_delta = (ev_step - 6) * 9
+    wb_u, wb_v = _WB_SHIFTS.get(wb, (0, 0))
+
+    y_lut: List[int] = []
+    for x in range(256):
+        shifted = _clamp8(x + ev_delta)
+        dev = shifted - 128
+        adj = shifted + (contrast * dev * (128 - abs(dev))) // (128 * 128 * 2)
+        y_val = fade + ((255 - fade) * _clamp8(adj)) // 255
+        y_lut.append(_clamp8(y_val))
+
+    u_lut = [_clamp8(128 + (((u - 128) * u_gain) // 32) + u_off + wb_u) for u in range(256)]
+    v_lut = [_clamp8(128 + (((v - 128) * v_gain) // 32) + v_off + wb_v) for v in range(256)]
+
+    y_band, cb_band, cr_band = rgb.convert("YCbCr").split()
+    y_band = y_band.point(y_lut)
+    cb_band = cb_band.point(u_lut)
+    cr_band = cr_band.point(v_lut)
+
+    if grain > 0:
+        pos_tile, neg_tile = _make_grain_tile(128, seed=1987 if seed is None else int(seed))
+        scale_lut = [min(255, (v * grain) // 48) for v in range(256)]
+        pos_map = _tile_l_image(pos_tile.point(scale_lut), w, h)
+        neg_map = _tile_l_image(neg_tile.point(scale_lut), w, h)
+        y_band = ImageChops.subtract(ImageChops.add(y_band, pos_map), neg_map)
+
+    out = Image.merge("YCbCr", (y_band, cb_band, cr_band)).convert("RGB")
+    if sharpness > 0:
+        out = ImageEnhance.Sharpness(out).enhance(1.0 + sharpness * 0.08)
+    return out
+
+
 def render_pixel_fx_preview(img: Image.Image, palette: Dict[str, Any]) -> Image.Image:
-    """Apply ordered Bayer + redmean RGB555-style quantization to a PIL RGB image."""
+    """Apply fast ordered Bayer + palette quantization using C-backed Pillow ops."""
     rgb = img.convert("RGB")
     w, h = rgb.size
     scale = max(1, min(8, int(palette.get("block_scale", 2))))
@@ -329,48 +468,55 @@ def render_pixel_fx_preview(img: Image.Image, palette: Dict[str, Any]) -> Image.
     bmax = bdim * bdim
     mono = int(palette.get("mono_mode", 0))
     cols = [hex_to_rgb(c) for c in palette.get("colors", ["#000000", "#ffffff"])[:8]]
-    src = rgb.load()
-    dst_img = Image.new("RGB", (w, h))
-    dst = dst_img.load()
+    if not cols:
+        cols = [(0, 0, 0), (255, 255, 255)]
 
-    def nearest_color(r: int, g: int, b: int) -> Tuple[int, int, int]:
-        best = cols[0]
-        best_d = 1 << 30
-        for cr, cg, cb in cols:
-            rm = (r + cr) >> 1
-            dr, dg, db = r - cr, g - cg, b - cb
-            d = (((512 + rm) * dr * dr) >> 8) + 4 * dg * dg + (((767 - rm) * db * db) >> 8)
-            if d < best_d:
-                best_d = d
-                best = (cr, cg, cb)
-        return best
+    sw = max(1, w // scale)
+    sh = max(1, h // scale)
+    small = rgb.resize((sw, sh), Image.Resampling.BOX)
 
-    for by in range(0, h, scale):
-        for bx in range(0, w, scale):
-            rs = gs = bs = cnt = 0
-            for dy in range(min(scale, h - by)):
-                for dx in range(min(scale, w - bx)):
-                    pr, pg, pb = src[bx + dx, by + dy]
-                    rs += pr
-                    gs += pg
-                    bs += pb
-                    cnt += 1
-            ar, ag, ab = rs // cnt, gs // cnt, bs // cnt
-            m = bayer[(by // scale) % bdim][(bx // scale) % bdim]
-            if mono and len(cols) >= 2:
-                yy = (77 * ar + 150 * ag + 29 * ab) >> 8
-                thr = (m * 256) // bmax
-                c_out = cols[1] if yy >= thr else cols[0]
-            else:
-                spread = 48
-                dith = ((m * 2 - bmax) * spread) // bmax
-                c_out = nearest_color(
-                    _clamp8(ar + dith), _clamp8(ag + dith), _clamp8(ab + dith)
-                )
-            for dy in range(min(scale, h - by)):
-                for dx in range(min(scale, w - bx)):
-                    dst[bx + dx, by + dy] = c_out
-    return dst_img
+    if mono and len(cols) >= 2:
+        thr_tile = Image.frombytes(
+            "L",
+            (bdim, bdim),
+            bytes((bayer[y][x] * 256) // bmax for y in range(bdim) for x in range(bdim)),
+        )
+        thr_map = _tile_l_image(thr_tile, sw, sh)
+        luma = small.convert("L")
+        # Build binary mask: 255 where luma >= thr_map else 0
+        diff = ImageChops.subtract(luma, thr_map)
+        mask = diff.point([0] + [255] * 255)
+        c0 = Image.new("RGB", (sw, sh), cols[0])
+        c1 = Image.new("RGB", (sw, sh), cols[1])
+        quant = Image.composite(c1, c0, mask)
+    else:
+        spread = 48
+        pos_tile = Image.frombytes(
+            "L",
+            (bdim, bdim),
+            bytes(max(0, ((bayer[y][x] * 2 - bmax) * spread) // bmax) for y in range(bdim) for x in range(bdim)),
+        )
+        neg_tile = Image.frombytes(
+            "L",
+            (bdim, bdim),
+            bytes(max(0, -((bayer[y][x] * 2 - bmax) * spread) // bmax) for y in range(bdim) for x in range(bdim)),
+        )
+        pos_rgb = _tile_l_image(pos_tile, sw, sh).convert("RGB")
+        neg_rgb = _tile_l_image(neg_tile, sw, sh).convert("RGB")
+        dithered = ImageChops.subtract(ImageChops.add(small, pos_rgb), neg_rgb)
+
+        pal_img = Image.new("P", (1, 1))
+        flat: List[int] = []
+        for r, g, b in cols:
+            flat.extend([r, g, b])
+        # Repeat last color (or black) to fill all 256 palette slots so quantize uses only cols
+        fill_rgb = cols[0]
+        while len(flat) < 256 * 3:
+            flat.extend(fill_rgb)
+        pal_img.putpalette(flat)
+        quant = dithered.quantize(palette=pal_img, dither=Image.Dither.NONE).convert("RGB")
+
+    return quant.resize((w, h), Image.Resampling.NEAREST)
 
 
 def render_kodak_frame_preview(
@@ -379,11 +525,15 @@ def render_kodak_frame_preview(
     seed: Optional[int] = None,
     sequential_num: int = 42,
 ) -> Tuple[Image.Image, Dict[str, Any]]:
-    """Render a Kodak film frame or pixel-art frame with dynamic random stamps."""
+    """Render a Kodak film frame or pixel-art frame scaled proportionally to input image size."""
     rng = random.Random(seed)
-    work = img.convert("RGB").resize((800, 600), Image.Resampling.LANCZOS)
+    work = img.convert("RGB").copy()
     w, h = work.size
+    s = w / 800.0
     draw = ImageDraw.Draw(work)
+
+    font_edge = ImageFont.load_default(size=max(10, round(13 * s)))
+    font_date = ImageFont.load_default(size=max(12, round(18 * s)))
 
     style = int(frame_cfg.get("style", STYLE_NEG_AMBER))
     stamp_mode = int(frame_cfg.get("stamp_mode", STAMP_RANDOM_ROLL36))
@@ -436,71 +586,85 @@ def render_kodak_frame_preview(
     }
     base, ink, hole = palettes.get(style, palettes[STYLE_NEG_AMBER])
 
-    strip = 54 if style != STYLE_PIXEL_HANDHELD else 44
+    strip = round((54 if style != STYLE_PIXEL_HANDHELD else 44) * s)
     draw.rectangle([0, 0, w, strip], fill=base)
     draw.rectangle([0, h - strip, w, h], fill=base)
 
     if style == STYLE_PIXEL_HANDHELD:
-        # Pixel bezel brackets & dithered checker line
-        draw.rectangle([0, strip, 16, h - strip], fill=base)
-        draw.rectangle([w - 16, strip, w, h - strip], fill=base)
-        for x in range(0, w, 8):
-            if (x // 8) % 2 == 0:
-                draw.rectangle([x, strip - 4, x + 4, strip], fill=ink)
-                draw.rectangle([x, h - strip, x + 4, h - strip + 4], fill=ink)
-        # Pixel corner markers (normalize coordinates so x0 <= x1, y0 <= y1)
-        for cx, cy, sx, sy in ((22, strip + 8, 1, 1), (w - 22, strip + 8, -1, 1), (22, h - strip - 8, 1, -1), (w - 22, h - strip - 8, -1, -1)):
-            draw.rectangle([min(cx, cx + sx * 18), min(cy, cy + sy * 4), max(cx, cx + sx * 18), max(cy, cy + sy * 4)], fill=ink)
-            draw.rectangle([min(cx, cx + sx * 4), min(cy, cy + sy * 18), max(cx, cx + sx * 4), max(cy, cy + sy * 18)], fill=ink)
-        draw.text((28, 14), f"KODAK {emulsion}", fill=ink)
-        draw.text((w - 180, 14), f"FR:{label_left}  [8-BIT]", fill=ink)
+        side = max(8, round(16 * s))
+        step = max(4, round(8 * s))
+        half = max(2, step // 2)
+        draw.rectangle([0, strip, side, h - strip], fill=base)
+        draw.rectangle([w - side, strip, w, h - strip], fill=base)
+        for x in range(0, w, step):
+            if (x // step) % 2 == 0:
+                draw.rectangle([x, strip - half, x + half, strip], fill=ink)
+                draw.rectangle([x, h - strip, x + half, h - strip + half], fill=ink)
+        blen = round(18 * s)
+        bthick = max(2, round(4 * s))
+        pad_x = round(22 * s)
+        pad_y = round(8 * s)
+        for cx, cy, sx, sy in (
+            (pad_x, strip + pad_y, 1, 1),
+            (w - pad_x, strip + pad_y, -1, 1),
+            (pad_x, h - strip - pad_y, 1, -1),
+            (w - pad_x, h - strip - pad_y, -1, -1),
+        ):
+            draw.rectangle([min(cx, cx + sx * blen), min(cy, cy + sy * bthick), max(cx, cx + sx * blen), max(cy, cy + sy * bthick)], fill=ink)
+            draw.rectangle([min(cx, cx + sx * bthick), min(cy, cy + sy * blen), max(cx, cx + sx * bthick), max(cy, cy + sy * blen)], fill=ink)
+        draw.text((round(28 * s), round(14 * s)), f"KODAK {emulsion}", fill=ink, font=font_edge)
+        draw.text((w - round(190 * s), round(14 * s)), f"FR:{label_left}  [8-BIT]", fill=ink, font=font_edge)
         if batch:
-            draw.text((28, h - strip + 14), f"DX-{batch}  CHARMERA", fill=ink)
-        draw.text((w - 160, h - strip + 14), label_right, fill=ink)
+            draw.text((round(28 * s), h - strip + round(14 * s)), f"DX-{batch}  CHARMERA", fill=ink, font=font_edge)
+        draw.text((w - round(160 * s), h - strip + round(14 * s)), label_right, fill=ink, font=font_edge)
     else:
-        # Sprocket holes (chunky pixelated for PIXEL_KODAK, rounded KS-1870 for others)
-        pitch = 48 if style == STYLE_PIXEL_KODAK else 44
-        hw, hh = (22, 22) if style == STYLE_PIXEL_KODAK else (20, 24)
-        for x in range(12, w - 12, pitch):
+        pitch = max(16, round((48 if style == STYLE_PIXEL_KODAK else 44) * s))
+        hw = max(8, round((22 if style == STYLE_PIXEL_KODAK else 20) * s))
+        hh = max(10, round((22 if style == STYLE_PIXEL_KODAK else 24) * s))
+        margin_x = round(12 * s)
+        margin_y = round(6 * s)
+        rad = max(2, round(4 * s))
+        for x in range(margin_x, w - margin_x, pitch):
             if style == STYLE_PIXEL_KODAK:
-                draw.rectangle([x, 6, x + hw, 6 + hh], fill=hole)
-                draw.rectangle([x, h - 6 - hh, x + hw, h - 6], fill=hole)
+                draw.rectangle([x, margin_y, x + hw, margin_y + hh], fill=hole)
+                draw.rectangle([x, h - margin_y - hh, x + hw, h - margin_y], fill=hole)
             else:
-                draw.rounded_rectangle([x, 6, x + hw, 6 + hh], radius=4, fill=hole)
-                draw.rounded_rectangle([x, h - 6 - hh, x + hw, h - 6], radius=4, fill=hole)
+                draw.rounded_rectangle([x, margin_y, x + hw, margin_y + hh], radius=rad, fill=hole)
+                draw.rounded_rectangle([x, h - margin_y - hh, x + hw, h - margin_y], radius=rad, fill=hole)
 
         if style == STYLE_PIXEL_KODAK:
-            # Dithered border edge seam
-            for x in range(0, w, 4):
-                if (x // 4) % 2 == 0:
-                    draw.rectangle([x, strip - 2, x + 2, strip + 2], fill=ink)
-                    draw.rectangle([x, h - strip - 2, x + 2, h - strip + 2], fill=ink)
+            step = max(2, round(4 * s))
+            half = max(1, step // 2)
+            for x in range(0, w, step):
+                if (x // step) % 2 == 0:
+                    draw.rectangle([x, strip - half, x + half, strip + half], fill=ink)
+                    draw.rectangle([x, h - strip - half, x + half, h - strip + half], fill=ink)
 
         top_text = f"KODAK {emulsion}" + (f"  {batch}" if batch else "")
-        draw.text((40, 34), top_text, fill=ink)
-        draw.text((430, 34), top_text, fill=ink)
+        draw.text((round(40 * s), round(34 * s)), top_text, fill=ink, font=font_edge)
+        draw.text((round(430 * s), round(34 * s)), top_text, fill=ink, font=font_edge)
         if label_left:
-            draw.text((40, h - strip + 6), label_left, fill=ink)
-            draw.text((430, h - strip + 6), label_right, fill=ink)
+            draw.text((round(40 * s), h - strip + round(6 * s)), label_left, fill=ink, font=font_edge)
+            draw.text((round(430 * s), h - strip + round(6 * s)), label_right, fill=ink, font=font_edge)
 
-        # Procedural DX latent-image edge barcode from random number
         if dx_barcode and stamp_mode != STAMP_NONE:
             pattern = (num * 2654435761) & 0xFFFF
-            bx = 160
-            by = h - strip + 8
+            bx = round(160 * s)
+            by = h - strip + round(8 * s)
+            bh = max(6, round(12 * s))
+            gap = max(2, round(4 * s))
             for bit in range(12):
-                bw = 4 if ((pattern >> bit) & 1) else 2
-                draw.rectangle([bx, by, bx + bw, by + 12], fill=ink)
-                bx += bw + 4
-            bx2 = 560
+                bw = max(2, round((4 if ((pattern >> bit) & 1) else 2) * s))
+                draw.rectangle([bx, by, bx + bw, by + bh], fill=ink)
+                bx += bw + gap
+            bx2 = round(560 * s)
             for bit in range(12):
-                bw = 4 if ((pattern >> bit) & 1) else 2
-                draw.rectangle([bx2, by, bx2 + bw, by + 12], fill=ink)
-                bx2 += bw + 4
+                bw = max(2, round((4 if ((pattern >> bit) & 1) else 2) * s))
+                draw.rectangle([bx2, by, bx2 + bw, by + bh], fill=ink)
+                bx2 += bw + gap
 
     if date_str:
-        # Glowing retro quartz orange corner stamp
-        draw.text((w - 152, h - strip - 32), date_str, fill=(255, 118, 22))
+        draw.text((w - round(164 * s), h - strip - round(34 * s)), date_str, fill=(255, 118, 22), font=font_date)
 
     return work, {
         "frame_number": num,
@@ -546,4 +710,10 @@ def make_test_photo(width: int = 800, height: int = 600) -> Image.Image:
 def image_to_png_bytes(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def image_to_jpeg_bytes(img: Image.Image, quality: int = 92) -> bytes:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=quality, subsampling=0)
     return buf.getvalue()

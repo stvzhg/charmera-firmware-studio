@@ -6,6 +6,7 @@ import EmulatorPage from "./pages/EmulatorPage";
 import FilterLabPage from "./pages/FilterLabPage";
 import FrameStudioPage from "./pages/FrameStudioPage";
 import MillenniumPage from "./pages/MillenniumPage";
+import PreviewPage from "./pages/PreviewPage";
 import VerifyPage from "./pages/VerifyPage";
 import type {
   BuildRecord,
@@ -14,13 +15,15 @@ import type {
   PixelPalette,
   ProfileSummary,
   StagedBaseRom,
+  UploadedPreviewAsset,
 } from "./types";
 
-type TabId = "builder" | "detect" | "filters" | "frames" | "emulator" | "verify" | "millennium";
+type TabId = "builder" | "detect" | "preview" | "filters" | "frames" | "emulator" | "verify" | "millennium";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "builder", label: "Builder" },
   { id: "detect", label: "Detect & Verify FW" },
+  { id: "preview", label: "Preview Studio" },
   { id: "filters", label: "Filter Lab" },
   { id: "frames", label: "Frame Studio" },
   { id: "emulator", label: "Emulator" },
@@ -34,6 +37,9 @@ export default function App() {
   const [selectedProfile, setSelectedProfile] = useState<string>("v012_ov9732");
   const [detectedSensor, setDetectedSensor] = useState<string | null>(null);
   const [stagedRom, setStagedRom] = useState<StagedBaseRom | null>(null);
+  const [previewSource, setPreviewSource] = useState<"stock" | "upload">("stock");
+  const [uploadedPreview, setUploadedPreview] = useState<UploadedPreviewAsset | null>(null);
+  const [fitMode, setFitMode] = useState<"cover" | "contain">("cover");
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
   const [activeBuildId, setActiveBuildId] = useState<string>("");
   const [films, setFilms] = useState<FilmLook[]>([]);
@@ -137,18 +143,44 @@ export default function App() {
             onGoBuilder={() => setTab("builder")}
           />
         )}
+        {tab === "preview" && (
+          <PreviewPage
+            films={films}
+            palettes={palettes}
+            kodakFrames={kodakFrames}
+            previewSource={previewSource}
+            setPreviewSource={setPreviewSource}
+            uploadedPreview={uploadedPreview}
+            setUploadedPreview={setUploadedPreview}
+            fitMode={fitMode}
+            setFitMode={setFitMode}
+          />
+        )}
         {tab === "filters" && (
           <FilterLabPage
             films={films}
             setFilms={setFilms}
             palettes={palettes}
             setPalettes={setPalettes}
+            previewSource={previewSource}
+            setPreviewSource={setPreviewSource}
+            uploadedPreview={uploadedPreview}
+            setUploadedPreview={setUploadedPreview}
+            fitMode={fitMode}
+            setFitMode={setFitMode}
           />
         )}
         {tab === "frames" && (
           <FrameStudioPage
+            films={films}
             kodakFrames={kodakFrames}
             setKodakFrames={setKodakFrames}
+            previewSource={previewSource}
+            setPreviewSource={setPreviewSource}
+            uploadedPreview={uploadedPreview}
+            setUploadedPreview={setUploadedPreview}
+            fitMode={fitMode}
+            setFitMode={setFitMode}
           />
         )}
         {tab === "emulator" && (
