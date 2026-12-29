@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { fetchBuilds, fetchDefaults, fetchProfiles } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { fetchBuilds, fetchDefaults, fetchProfiles, uploadProfileStockRom } from "./api";
 import BuilderPage from "./pages/BuilderPage";
 import DetectPage from "./pages/DetectPage";
 import EmulatorPage from "./pages/EmulatorPage";
@@ -48,10 +48,49 @@ export default function App() {
   const [themes, setThemes] = useState<string[]>([]);
   const [loadErr, setLoadErr] = useState<string>("");
 
+  // Once-per-version stock firmware prompt modal (shared across Builder, Verify, Emulator)
+  const [romPromptPid, setRomPromptPid] = useState<string | null>(null);
+  const [romPromptBusy, setRomPromptBusy] = useState(false);
+  const [romPromptErr, setRomPromptErr] = useState("");
+  const romPromptCallbackRef = useRef<(() => void) | null>(null);
+
   const reloadProfiles = async () => {
     const p = await fetchProfiles();
     setProfiles(p);
+    return p;
   };
+
+  const ensureStockRom = (profileId: string, onReady?: () => void) => {
+    const prof = profiles.find((p) => p.id === profileId);
+    if (!prof || prof.status === "awaiting_dump") return;
+    if (prof.has_local_stock) {
+      if (onReady) onReady();
+      return;
+    }
+    romPromptCallbackRef.current = onReady || null;
+    setRomPromptErr("");
+    setRomPromptPid(profileId);
+  };
+
+  const handleRomPromptFile = async (file?: File) => {
+    if (!file || !romPromptPid) return;
+    setRomPromptBusy(true);
+    setRomPromptErr("");
+    try {
+      await uploadProfileStockRom(romPromptPid, file);
+      await reloadProfiles();
+      const cb = romPromptCallbackRef.current;
+      romPromptCallbackRef.current = null;
+      setRomPromptPid(null);
+      if (cb) cb();
+    } catch (e) {
+      setRomPromptErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRomPromptBusy(false);
+    }
+  };
+
+  const promptProfile = romPromptPid ? profiles.find((p) => p.id === romPromptPid) : null;
 
   useEffect(() => {
     Promise.all([fetchDefaults(), fetchProfiles(), fetchBuilds()])
@@ -106,6 +145,8 @@ export default function App() {
             detectedSensor={detectedSensor}
             stagedRom={stagedRom}
             setStagedRom={setStagedRom}
+            ensureStockRom={ensureStockRom}
+            onProfilesChanged={() => void reloadProfiles()}
             builds={builds}
             films={films}
             palettes={palettes}
@@ -139,6 +180,7 @@ export default function App() {
               if (staged.report.detected_profile_id) {
                 setSelectedProfile(staged.report.detected_profile_id);
               }
+              void reloadProfiles();
             }}
             onGoBuilder={() => setTab("builder")}
           />
@@ -191,22 +233,84 @@ export default function App() {
             setActiveBuildId={setActiveBuildId}
             kodakFrames={kodakFrames}
             palettes={palettes}
+            ensureStockRom={ensureStockRom}
           />
         )}
         {tab === "verify" && (
           <VerifyPage
+            profiles={profiles}
             builds={builds}
             activeBuildId={activeBuildId}
             setActiveBuildId={setActiveBuildId}
+            ensureStockRom={ensureStockRom}
           />
         )}
         {tab === "millennium" && (
           <MillenniumPage
             profiles={profiles}
-            onProfileImported={reloadProfiles}
+            onProfileImported={async () => {
+              await reloadProfiles();
+            }}
           />
         )}
       </main>
+
+      {promptProfile && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.68)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 20,
+            zIndex: 1000,
+          }}
+        >
+          <div className="card" style={{ maxWidth: 480, width: "100%", marginBottom: 0 }}>
+            <h2>
+              <span>Stock Firmware Required</span>
+              <span className="badge warn">{promptProfile.sensor}</span>
+            </h2>
+            <p style={{ fontSize: 13, color: "var(--muted)", marginTop: 0 }}>
+              Select the clean stock firmware <code>.bin</code> for{" "}
+              <strong style={{ color: "var(--text)" }}>{promptProfile.display_name}</strong>.
+              It will be SHA-verified, saved once, and reused automatically by <strong>Builder</strong>,{" "}
+              <strong>Verify Suite</strong>, and <strong>Emulator</strong>.
+            </p>
+            {romPromptErr && <div className="alert err">{romPromptErr}</div>}
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={romPromptBusy}
+                onClick={() => {
+                  romPromptCallbackRef.current = null;
+                  setRomPromptPid(null);
+                  setRomPromptErr("");
+                }}
+              >
+                Cancel
+              </button>
+              <label className="btn primary">
+                {romPromptBusy ? "Verifying & Saving..." : `Select ${promptProfile.id} .bin`}
+                <input
+                  type="file"
+                  accept=".bin"
+                  style={{ display: "none" }}
+                  disabled={romPromptBusy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleRomPromptFile(f);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,19 +1,25 @@
 import { useState } from "react";
 import { runVerify } from "../api";
-import type { BuildRecord, VerifyReport } from "../types";
+import type { BuildRecord, ProfileSummary, VerifyReport } from "../types";
 
 interface Props {
+  profiles: ProfileSummary[];
   builds: BuildRecord[];
   activeBuildId: string;
   setActiveBuildId: (id: string) => void;
+  ensureStockRom: (profileId: string, onReady?: () => void) => void;
 }
 
-export default function VerifyPage({ builds, activeBuildId, setActiveBuildId }: Props) {
+export default function VerifyPage({ profiles, builds, activeBuildId, setActiveBuildId, ensureStockRom }: Props) {
   const [report, setReport] = useState<VerifyReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const handleRun = async () => {
+  const activeBuild = builds.find((b) => b.build_id === activeBuildId);
+  const activeProfileId = activeBuild?.manifest.profile_id || "";
+  const activeProfile = profiles.find((p) => p.id === activeProfileId);
+
+  const executeVerify = async () => {
     if (!activeBuildId) return;
     setBusy(true);
     setError("");
@@ -27,12 +33,28 @@ export default function VerifyPage({ builds, activeBuildId, setActiveBuildId }: 
     }
   };
 
+  const handleRun = () => {
+    if (!activeBuildId) return;
+    if (activeProfile && !activeProfile.has_local_stock) {
+      ensureStockRom(activeProfile.id, () => void executeVerify());
+      return;
+    }
+    void executeVerify();
+  };
+
   return (
     <div>
       {error && <div className="alert err">{error}</div>}
 
       <div className="card">
-        <h2>6-Stage Fail-Closed Verification & Emulator Test Suite</h2>
+        <h2>
+          <span>6-Stage Fail-Closed Verification & Emulator Test Suite</span>
+          {activeProfile && (
+            <span className={`badge ${activeProfile.has_local_stock ? "ok" : "warn"}`}>
+              {activeProfile.has_local_stock ? `${activeProfile.id}: ROM ready` : `${activeProfile.id}: ROM needed`}
+            </span>
+          )}
+        </h2>
         <div className="field-row">
           <label className="field">
             Build to Verify
@@ -45,7 +67,12 @@ export default function VerifyPage({ builds, activeBuildId, setActiveBuildId }: 
               ))}
             </select>
           </label>
-          <div style={{ display: "flex", alignItems: "flex-end" }}>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 8, flexWrap: "wrap" }}>
+            {activeProfile && !activeProfile.has_local_stock && (
+              <button className="btn" onClick={() => ensureStockRom(activeProfile.id)}>
+                Provide {activeProfile.id} Stock FW
+              </button>
+            )}
             <button className="btn primary" disabled={!activeBuildId || busy} onClick={handleRun}>
               {busy ? "Running Unicorn Verification Suite..." : "Run All 6 Stages"}
             </button>

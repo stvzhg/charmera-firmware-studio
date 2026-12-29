@@ -54,6 +54,7 @@ from studio.profiles.registry import (
     find_stock_rom,
     get_profile,
     load_profiles,
+    register_stock_rom,
     save_custom_profile,
 )
 from studio.verifier import verify_build
@@ -187,6 +188,7 @@ def list_profiles() -> Dict[str, Any]:
             "sha1_fw": p.get("sha1_fw", ""),
             "gain_normal": p.get("gain_normal", 32),
             "has_local_stock": stock is not None,
+            "stock_rom_path": str(stock) if stock is not None else None,
             "loader_ram": f"0x{int(p['loader_ram']):05X}" if p.get("loader_ram") else None,
             "symbol_count": len(p.get("addr", {})),
             "mapping_summary": p.get("mapping_summary"),
@@ -233,6 +235,46 @@ def api_detect_folder(req: FolderDetectRequest) -> Dict[str, Any]:
     return scan_camera_folder(target, max_photos=max(1, min(req.max_photos, 1000)))
 
 
+@app.post("/api/profiles/{profile_id}/stock-rom")
+async def api_register_profile_stock_rom(
+    profile_id: str,
+    file: UploadFile = File(...),
+) -> Dict[str, Any]:
+    """Verify and save a user-provided stock firmware once for reuse across Build, Verify, and Emulator."""
+    try:
+        profile = get_profile(profile_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    raw = await file.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Firmware file exceeds 4 MiB safety limit.")
+
+    report = fingerprint_firmware_bytes(
+        raw,
+        filename=file.filename or f"{profile_id}.bin",
+        target_profile_id=profile_id,
+    )
+    if not report["safe_as_build_base"] or report["matches_target_profile"] is False:
+        detail = f"Firmware rejected for {profile.get('display_name', profile_id)}: {report['verdict_title']}"
+        if report["warnings"]:
+            detail += " — " + "; ".join(report["warnings"])
+        raise HTTPException(status_code=400, detail=detail)
+
+    stock_dir = data_root() / "stock-firmware"
+    stock_dir.mkdir(parents=True, exist_ok=True)
+    dest = stock_dir / f"{profile_id}.bin"
+    dest.write_bytes(raw)
+    saved = register_stock_rom(profile_id, dest)
+    return {
+        "profile_id": profile_id,
+        "has_local_stock": True,
+        "stock_rom_path": str(saved),
+        "filename": file.filename or dest.name,
+        "fingerprint": report,
+    }
+
+
 @app.post("/api/firmware/fingerprint")
 async def api_firmware_fingerprint(
     file: UploadFile = File(...),
@@ -255,6 +297,16 @@ async def api_firmware_fingerprint(
         dest = UPLOADED_ROMS_ROOT / f"{uploaded_rom_id}.bin"
         dest.write_bytes(raw)
         _UPLOADED_ROMS[uploaded_rom_id] = dest
+        # Persist verified stock ROM once under its detected profile so Builder, Verify & Emulator reuse it
+        det_pid = report.get("detected_profile_id")
+        if det_pid:
+            stock_dir = data_root() / "stock-firmware"
+            stock_dir.mkdir(parents=True, exist_ok=True)
+            stock_dest = stock_dir / f"{det_pid}.bin"
+            stock_dest.write_bytes(raw)
+            register_stock_rom(det_pid, stock_dest)
+            report["registered_profile_id"] = det_pid
+            report["registered_stock_path"] = str(stock_dest)
     report["uploaded_rom_id"] = uploaded_rom_id
     return report
 

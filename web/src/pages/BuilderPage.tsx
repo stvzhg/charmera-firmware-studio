@@ -16,6 +16,8 @@ interface Props {
   detectedSensor: string | null;
   stagedRom: StagedBaseRom | null;
   setStagedRom: (rom: StagedBaseRom | null) => void;
+  ensureStockRom: (profileId: string, onReady?: () => void) => void;
+  onProfilesChanged: () => void;
   builds: BuildRecord[];
   films: FilmLook[];
   palettes: PixelPalette[];
@@ -45,6 +47,8 @@ export default function BuilderPage({
   detectedSensor,
   stagedRom,
   setStagedRom,
+  ensureStockRom,
+  onProfilesChanged,
   builds,
   films,
   palettes,
@@ -105,6 +109,7 @@ export default function BuilderPage({
       setBuildAll(false);
       if (report.detected_profile_id) setSelectedProfile(report.detected_profile_id);
       setStagedRom({ uploaded_rom_id: report.uploaded_rom_id, filename: file.name, report });
+      onProfilesChanged();
       setRomCheckMsg("");
     } catch (e) {
       setRomCheckMsg("");
@@ -169,6 +174,9 @@ export default function BuilderPage({
                   if (!isTemplate) {
                     setBuildAll(false);
                     setSelectedProfile(p.id);
+                    if (!p.has_local_stock) {
+                      ensureStockRom(p.id);
+                    }
                   }
                 }}
               >
@@ -181,7 +189,11 @@ export default function BuilderPage({
                 <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
                   <span className="badge">{p.sensor}</span>
                   <span className="badge">gain {p.gain_normal}</span>
-                  {p.has_local_stock && <span className="badge ok">ROM ready</span>}
+                  {!isTemplate && (
+                    p.has_local_stock
+                      ? <span className="badge ok">ROM ready</span>
+                      : <span className="badge warn">ROM needed</span>
+                  )}
                 </div>
                 <div style={{ marginTop: 6, fontSize: 11, color: "var(--muted)" }}>{p.notes}</div>
               </button>

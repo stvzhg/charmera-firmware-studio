@@ -8,7 +8,13 @@ import struct
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from studio.paths import bundle_root, profiles_builtin_dir, profiles_custom_dir, stock_firmware_dirs
+from studio.paths import (
+    bundle_root,
+    profiles_builtin_dir,
+    profiles_custom_dir,
+    stock_firmware_dirs,
+    stock_paths_file,
+)
 
 PROFILES_DIR = profiles_builtin_dir()
 CUSTOM_PROFILES_DIR = profiles_custom_dir()
@@ -64,8 +70,43 @@ def save_custom_profile(profile: Dict[str, Any]) -> Path:
     return out
 
 
+def load_saved_stock_paths() -> Dict[str, str]:
+    """Load persisted per-profile stock ROM paths from stock_paths.json."""
+    pf = stock_paths_file()
+    if not pf.is_file():
+        return {}
+    try:
+        data = json.loads(pf.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def register_stock_rom(profile_id: str, rom_path: Path) -> Path:
+    """Persist a verified stock ROM path for a profile so it is asked for only once."""
+    resolved = rom_path.expanduser().resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"ROM file not found: {resolved}")
+    saved = load_saved_stock_paths()
+    saved[profile_id] = str(resolved)
+    pf = stock_paths_file()
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    pf.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+    return resolved
+
+
 def find_stock_rom(profile_id: str) -> Optional[Path]:
     """Locate a local stock ROM file for the given profile ID (without distributing firmware)."""
+    # 1. Check user-provided path persisted via stock_paths.json first
+    saved = load_saved_stock_paths().get(profile_id)
+    if saved:
+        sp = Path(saved)
+        if sp.is_file():
+            return sp
+
+    # 2. Fall back to standard stock-firmware search directories
     candidates = KNOWN_STOCK_FILENAMES.get(profile_id, [])
     for rp in stock_firmware_dirs():
         if not rp.exists():

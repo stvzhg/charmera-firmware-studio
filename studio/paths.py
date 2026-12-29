@@ -61,6 +61,11 @@ def profiles_custom_dir() -> Path:
     return bundle_root() / "studio" / "profiles" / "custom"
 
 
+def stock_paths_file() -> Path:
+    """Persistent JSON map of {profile_id: /path/to/verified_stock_rom.bin}."""
+    return data_root() / "stock_paths.json"
+
+
 def stock_firmware_dirs() -> List[Path]:
     """Candidate directories for user-supplied stock firmware dumps (evaluated dynamically)."""
     dirs: List[Path] = []

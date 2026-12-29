@@ -421,3 +421,35 @@ def test_cli_fingerprint_exit_codes():
         text=True,
     )
     assert bad.returncode == 1
+
+
+def test_register_profile_stock_rom_persists_and_reuses(tmp_path: Path, monkeypatch):
+    v012_p = find_stock_rom("v012_ov9732")
+    if not v012_p:
+        pytest.skip("v012 ROM not available locally")
+
+    monkeypatch.setenv("CHARMERA_DATA_DIR", str(tmp_path))
+    client = TestClient(app)
+
+    # Wrong profile must be rejected
+    r_wrong = client.post(
+        "/api/profiles/v006_sp140a/stock-rom",
+        files={"file": (v012_p.name, v012_p.read_bytes(), "application/octet-stream")},
+    )
+    assert r_wrong.status_code == 400
+
+    # Matching profile saves & persists to stock_paths.json
+    r_ok = client.post(
+        "/api/profiles/v012_ov9732/stock-rom",
+        files={"file": (v012_p.name, v012_p.read_bytes(), "application/octet-stream")},
+    )
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["has_local_stock"] is True
+    assert Path(body["stock_rom_path"]).is_file()
+    assert (tmp_path / "stock_paths.json").is_file()
+
+    # /api/profiles now reports has_local_stock=True and stock_rom_path
+    profs = {p["id"]: p for p in client.get("/api/profiles").json()["profiles"]}
+    assert profs["v012_ov9732"]["has_local_stock"] is True
+    assert profs["v012_ov9732"]["stock_rom_path"] == body["stock_rom_path"]

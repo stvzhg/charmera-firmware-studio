@@ -74,9 +74,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="charmera_app_verify_") as tmpdir:
         env = dict(os.environ)
         env["CHARMERA_DATA_DIR"] = tmpdir
-        stock_dir = REPO_ROOT / "stock-firmware"
-        if stock_dir.is_dir():
-            env["CHARMERA_STOCK_DIR"] = str(stock_dir)
+        env.pop("CHARMERA_STOCK_DIR", None)  # Explicitly test clean standalone user with no pre-seeded stock dir
         env.pop("PYTHONPATH", None)
         env.pop("VIRTUAL_ENV", None)
 
@@ -155,34 +153,34 @@ def main() -> None:
             assert st == 200 and sens["sensor"] == "SP140A" and sens["confidence"] == "definitive"
             print("    [PASS] SENSOR.TXT I²C decoder verified")
 
-            # 7. Real firmware fingerprint -> compile -> 6-stage Unicorn + Capstone verification
+            # 7. Provide stock ROM once via /api/profiles/{pid}/stock-rom -> build -> verify -> emulator
             v012_rom = REPO_ROOT / "stock-firmware" / "v012-OV9732" / "charmera-v012-2026-01-12-clean.bin"
             if v012_rom.is_file() and health["arm_toolchain_available"]:
-                fp_body, fp_ct = _multipart(
-                    "file",
-                    v012_rom.name,
-                    v012_rom.read_bytes(),
-                    {"target_profile_id": "v012_ov9732", "stage_for_build": "true"},
-                )
-                st, body = _req(f"{base_url}/api/firmware/fingerprint", data=fp_body, headers={"Content-Type": fp_ct}, method="POST")
-                fp = json.loads(body)
-                assert st == 200 and fp["status"] == "exact_stock_match" and fp["uploaded_rom_id"]
-                print("    [PASS] Firmware SHA fingerprint verified inside frozen app")
+                reg_body, reg_ct = _multipart("file", v012_rom.name, v012_rom.read_bytes())
+                st, body = _req(f"{base_url}/api/profiles/v012_ov9732/stock-rom", data=reg_body, headers={"Content-Type": reg_ct}, method="POST")
+                reg = json.loads(body)
+                assert st == 200 and reg["has_local_stock"] is True
+                print("    [PASS] Stock ROM registered once & persisted inside frozen app")
 
                 b_payload = json.dumps({
                     "profile_id": "v012_ov9732",
-                    "uploaded_rom_id": fp["uploaded_rom_id"],
                     "jpeg_quality": "high",
                 }).encode("utf-8")
                 st, body = _req(f"{base_url}/api/build", data=b_payload, headers={"Content-Type": "application/json"}, method="POST")
                 build_id = json.loads(body)["builds"][0]["build_id"]
-                print(f"    [PASS] ARM7TDMI build succeeded inside frozen app ({build_id})")
+                print(f"    [PASS] ARM7TDMI build reused saved ROM ({build_id})")
 
                 v_payload = json.dumps({"build_id": build_id, "include_thumbnails": False}).encode("utf-8")
                 st, body = _req(f"{base_url}/api/verify", data=v_payload, headers={"Content-Type": "application/json"}, method="POST")
                 rep = json.loads(body)
                 assert st == 200 and rep["overall_passed"] is True
-                print("    [PASS] Full 6-stage Unicorn + Capstone verification PASSED inside frozen app!")
+                print("    [PASS] Full 6-stage Unicorn + Capstone verification reused saved ROM!")
+
+                e_payload = json.dumps({"build_id": build_id}).encode("utf-8")
+                st, body = _req(f"{base_url}/api/emulator/start", data=e_payload, headers={"Content-Type": "application/json"}, method="POST")
+                emu = json.loads(body)
+                assert st == 200 and emu["session_id"]
+                print("    [PASS] Emulator booted reusing saved ROM!")
             else:
                 print("    [SKIP] Build/verify check skipped (local v012 ROM or arm-none-eabi-gcc missing)")
 

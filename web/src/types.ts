@@ -8,6 +8,7 @@ export interface ProfileSummary {
   sha1_fw: string;
   gain_normal: number;
   has_local_stock: boolean;
+  stock_rom_path?: string | null;
   loader_ram: string | null;
   symbol_count: number;
   mapping_summary?: {

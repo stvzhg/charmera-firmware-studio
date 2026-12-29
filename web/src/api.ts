@@ -93,6 +93,29 @@ export async function detectCameraFolder(path: string): Promise<DetectBatchRepor
   return r.json();
 }
 
+export async function uploadProfileStockRom(
+  profileId: string,
+  file: File,
+): Promise<{
+  profile_id: string;
+  has_local_stock: boolean;
+  stock_rom_path: string;
+  filename: string;
+  fingerprint: FirmwareFingerprintReport;
+}> {
+  const fd = new FormData();
+  fd.append("file", file);
+  const r = await fetch(`/api/profiles/${encodeURIComponent(profileId)}/stock-rom`, {
+    method: "POST",
+    body: fd,
+  });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "Failed to save stock firmware");
+  }
+  return r.json();
+}
+
 export async function fingerprintFirmware(
   file: File,
   targetProfileId?: string,

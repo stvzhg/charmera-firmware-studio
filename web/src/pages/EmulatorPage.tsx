@@ -9,6 +9,7 @@ interface Props {
   setActiveBuildId: (id: string) => void;
   kodakFrames: KodakFrameCfg[];
   palettes: PixelPalette[];
+  ensureStockRom: (profileId: string, onReady?: () => void) => void;
 }
 
 export default function EmulatorPage({
@@ -18,6 +19,7 @@ export default function EmulatorPage({
   setActiveBuildId,
   kodakFrames,
   palettes,
+  ensureStockRom,
 }: Props) {
   const [targetProfile, setTargetProfile] = useState("");
   const [sessionId, setSessionId] = useState("");
@@ -33,7 +35,11 @@ export default function EmulatorPage({
   const [stampMode, setStampMode] = useState(1);
   const [pixelMode, setPixelMode] = useState(0);
 
-  const handleStart = async () => {
+  const activeBuild = builds.find((b) => b.build_id === activeBuildId);
+  const neededProfileId = targetProfile || activeBuild?.manifest.profile_id || "";
+  const neededProfile = profiles.find((p) => p.id === neededProfileId);
+
+  const executeStart = async () => {
     if (!activeBuildId) return;
     setBusy(true);
     setError("");
@@ -48,6 +54,15 @@ export default function EmulatorPage({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleStart = () => {
+    if (!activeBuildId) return;
+    if (neededProfile && !neededProfile.has_local_stock) {
+      ensureStockRom(neededProfile.id, () => void executeStart());
+      return;
+    }
+    void executeStart();
   };
 
   const handleButton = async (btn: string) => {
@@ -87,7 +102,14 @@ export default function EmulatorPage({
       {error && <div className="alert err">{error}</div>}
 
       <div className="card">
-        <h2>Interactive Multi-Hardware ARM7TDMI Emulator</h2>
+        <h2>
+          <span>Interactive Multi-Hardware ARM7TDMI Emulator</span>
+          {neededProfile && (
+            <span className={`badge ${neededProfile.has_local_stock ? "ok" : "warn"}`}>
+              {neededProfile.has_local_stock ? `${neededProfile.id}: ROM ready` : `${neededProfile.id}: ROM needed`}
+            </span>
+          )}
+        </h2>
         <div className="field-row">
           <label className="field">
             Compiled Build
@@ -113,7 +135,12 @@ export default function EmulatorPage({
                 ))}
             </select>
           </label>
-          <div style={{ display: "flex", alignItems: "flex-end" }}>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 8, flexWrap: "wrap" }}>
+            {neededProfile && !neededProfile.has_local_stock && (
+              <button className="btn" onClick={() => ensureStockRom(neededProfile.id)}>
+                Provide {neededProfile.id} Stock FW
+              </button>
+            )}
             <button className="btn primary" disabled={!activeBuildId || busy} onClick={handleStart}>
               {sessionId ? "Reboot Emulator" : "Boot Unicorn Emulator"}
             </button>
