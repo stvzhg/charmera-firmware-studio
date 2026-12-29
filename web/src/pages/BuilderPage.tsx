@@ -1,21 +1,28 @@
 import { useState } from "react";
-import { identifyPhoto, runBuild } from "../api";
+import { fingerprintFirmware, identifyPhoto, runBuild } from "../api";
 import type {
   BuildRecord,
   FilmLook,
   KodakFrameCfg,
   PixelPalette,
   ProfileSummary,
+  StagedBaseRom,
 } from "../types";
 
 interface Props {
   profiles: ProfileSummary[];
+  selectedProfile: string;
+  setSelectedProfile: (pid: string) => void;
+  detectedSensor: string | null;
+  stagedRom: StagedBaseRom | null;
+  setStagedRom: (rom: StagedBaseRom | null) => void;
   builds: BuildRecord[];
   films: FilmLook[];
   palettes: PixelPalette[];
   kodakFrames: KodakFrameCfg[];
   themes: string[];
   onBuildsCreated: (created: BuildRecord[]) => void;
+  onGoDetect: () => void;
   onGoVerify: (buildId: string) => void;
   onGoEmulator: (buildId: string) => void;
 }
@@ -33,16 +40,21 @@ const FEATURE_META: { key: string; label: string; desc: string }[] = [
 
 export default function BuilderPage({
   profiles,
+  selectedProfile,
+  setSelectedProfile,
+  detectedSensor,
+  stagedRom,
+  setStagedRom,
   builds,
   films,
   palettes,
   kodakFrames,
   themes,
   onBuildsCreated,
+  onGoDetect,
   onGoVerify,
   onGoEmulator,
 }: Props) {
-  const [selectedProfile, setSelectedProfile] = useState("v012_ov9732");
   const [buildAll, setBuildAll] = useState(false);
   const [jpegQuality, setJpegQuality] = useState("high");
   const [uvcWebcam, setUvcWebcam] = useState(false);
@@ -61,6 +73,7 @@ export default function BuilderPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [idResult, setIdResult] = useState<Record<string, unknown> | null>(null);
+  const [romCheckMsg, setRomCheckMsg] = useState("");
 
   const handlePhotoId = async (file?: File) => {
     if (!file) return;
@@ -77,13 +90,36 @@ export default function BuilderPage({
     }
   };
 
+  const handleUploadBaseRom = async (file?: File) => {
+    if (!file) return;
+    setError("");
+    setRomCheckMsg("Verifying firmware SHA fingerprint...");
+    try {
+      const report = await fingerprintFirmware(file, selectedProfile, detectedSensor || undefined, true);
+      if (!report.safe_as_build_base || !report.uploaded_rom_id) {
+        setStagedRom(null);
+        setError(`Firmware rejected (${report.status}): ${report.verdict_title}`);
+        setRomCheckMsg("");
+        return;
+      }
+      setBuildAll(false);
+      if (report.detected_profile_id) setSelectedProfile(report.detected_profile_id);
+      setStagedRom({ uploaded_rom_id: report.uploaded_rom_id, filename: file.name, report });
+      setRomCheckMsg("");
+    } catch (e) {
+      setRomCheckMsg("");
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleCompile = async () => {
     setBusy(true);
     setError("");
     try {
       const created = await runBuild({
         profile_id: selectedProfile,
-        build_all_1987: buildAll,
+        build_all_1987: buildAll && !stagedRom,
+        uploaded_rom_id: stagedRom ? stagedRom.uploaded_rom_id : undefined,
         jpeg_quality: jpegQuality,
         uvc_webcam: uvcWebcam,
         features,
@@ -112,7 +148,8 @@ export default function BuilderPage({
           <label className="toggle-item" style={{ padding: "5px 10px", fontSize: 12 }}>
             <input
               type="checkbox"
-              checked={buildAll}
+              disabled={!!stagedRom}
+              checked={buildAll && !stagedRom}
               onChange={(e) => setBuildAll(e.target.checked)}
             />
             Batch build all 1987 targets (v006 + v008 + v012)
@@ -152,7 +189,7 @@ export default function BuilderPage({
           })}
         </div>
 
-        <div style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <label className="btn" style={{ fontSize: 12 }}>
             Identify from PICT*.JPG
             <input
@@ -162,12 +199,40 @@ export default function BuilderPage({
               onChange={(e) => handlePhotoId(e.target.files?.[0])}
             />
           </label>
+          <label className="btn" style={{ fontSize: 12 }}>
+            Upload &amp; Verify Base FW (.bin)
+            <input
+              type="file"
+              accept=".bin"
+              style={{ display: "none" }}
+              onChange={(e) => handleUploadBaseRom(e.target.files?.[0])}
+            />
+          </label>
+          <button className="btn" style={{ fontSize: 12 }} onClick={onGoDetect}>
+            Full Detect &amp; SHA Fingerprint Tool →
+          </button>
+          {detectedSensor && <span className="badge ok">Camera sensor: {detectedSensor}</span>}
+          {romCheckMsg && <span className="badge warn">{romCheckMsg}</span>}
           {idResult && (
-            <span className="badge warn">
+            <span className={`badge ${idResult.confidence === "high" ? "ok" : "warn"}`}>
               Sensor hint: {String(idResult.sensor)} — {String(idResult.note)}
             </span>
           )}
         </div>
+
+        {stagedRom && (
+          <div className="alert ok" style={{ marginTop: 12, marginBottom: 0, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 12 }}>
+              <strong>Using Verified Uploaded Base FW:</strong>{" "}
+              <span style={{ fontFamily: "var(--mono)" }}>{stagedRom.filename}</span> —{" "}
+              {stagedRom.report.verdict_title} (SHA-256{" "}
+              <code>{stagedRom.report.hashes.sha256_full.slice(0, 12)}…</code>)
+            </div>
+            <button className="btn" style={{ padding: "4px 10px", fontSize: 11 }} onClick={() => setStagedRom(null)}>
+              Use Local Stock ROM Instead
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="grid-2">

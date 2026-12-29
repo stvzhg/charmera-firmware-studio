@@ -16,6 +16,8 @@ Supports **all three 1987 firmware revisions** out of the box and includes an au
             ▼
   FastAPI Backend & CLI (studio/server.py, studio/cli.py)
      ├── Hardware Registry & Millennium Auto-Profiler (studio/profiles/)
+     ├── Camera Version Detector (studio/camera_detect.py, photo_id.py)
+     ├── Firmware SHA Fingerprint Verifier (studio/fingerprint.py)
      ├── ARM7TDMI Compiler & SD Bundler (studio/compiler.py)
      ├── GP420 / GPZP / .FRM Frame Codec (studio/frames_codec.py)
      ├── Multi-Hardware Unicorn Emulator (studio/emulator.py)
@@ -50,6 +52,12 @@ Why a **hybrid SD-loader** (`loader.S` + `HACK.BIN` + `STUDIO.DAT`)?
 
 ## Feature Set
 
+- **Camera Version & Sensor Detector (`studio/camera_detect.py`, `studio/photo_id.py`):** Detects `SP140A` (`v006`/`v008_test`) vs `OV9732` (`v012`, incl. Millennium II) via four methods:
+  1. **USB & Mounted SD Card Scan:** Identifies genuine Generalplus MSDC cameras and flags incompatible Buildwin OR1K clones (`0219:3280`, `05e3:f12b`).
+  2. **Strict JPEG / AVI Header Analysis:** Exact template matching (`0x590` `Generalplus/CBB3/20150615`, `0x270` bare `GPEncoder`, `0x340` `Kodak/Charmera` EXIF mod), IJG quality estimation, re-saved/edited rejection, `exif-fix` detection, mixed-card handling, and `AviPackerV3` AVI check.
+  3. **SD Card / `DCIM/` Folder Scanner:** Combines `SENSOR.TXT`, `HACKLOG.TXT`, `STUDIO.INI`, `HACK.INI`, and photo dates into a unified verdict.
+  4. **Definitive `SENSOR.TXT` I²C Probe Decoder:** Parses `0xA7 0x01` (16-bit `OV9732` `97 32 @ 0x36`), `0xA6 0x01` (8-bit `SP140A` `14 0A @ 0x3C`), `0xA5 0x01` bus scan, and legacy 2-byte reads.
+- **Firmware Fingerprint & Compatibility Checker (`studio/fingerprint.py`):** Computes full-file SHA-256/SHA-1/`SUM32`, `0x000000–0x168FFF` firmware-region SHA-1/SHA-256/`SUM32`, code-region & ARM vector-table SHA-256, and offset-independent content verification of `SP140A`/`OV9732` sensor init tables. Detects known clean & raw stock dumps, flags already-modified/community images and incompatible Buildwin 1 MiB images, warns against copying raw 2 MiB dumps directly to SD root, and validates user-uploaded `.bin` files before compiling in the Builder.
 - **Film Look Engine (`FEAT_FILM_LOOKS`):** 16 built-in Kodak/creative film stocks + up to 24 user-authored looks in `STUDIO.DAT` (ISP U/V offset & gain auto-scaled per sensor, 128-word gamma S-curve, black-lift fade, EV, WB, edge sharpness, stock filter visibility mask).
 - **Ordered Bayer Pixelizer, Lottery & Grain (`FEAT_PIXEL_FX`):** Clean-room MIT 4×4/8×8 ordered Bayer + RGB555 redmean-weighted LUT pixelizer (`2×2` Detailed & `4×4` Soft block scales), built-in presets (Teal & Orange, Moss & Plum, Green Screen, GB 4-Green, Amber CRT, Red Darkroom, 1-bit Halftone) + custom 2–8 color palettes, Color Lottery (`L1`–`L3`), and film grain.
 - **Kodak Film Frame & Random Number Stamper (`FEAT_KODAK_FRAMES`):**
@@ -95,6 +103,15 @@ cd web && npm install && npm run build && cd ..
 ```bash
 # Identify camera sensor family from an original PICT*.JPG
 ./charmera-studio identify path/to/PICT0001.JPG
+
+# Multi-source camera detection (USB/SD card, folder, photos/AVI, or SENSOR.TXT)
+./charmera-studio detect --usb
+./charmera-studio detect --card /Volumes/CHARMERA
+./charmera-studio detect --photo path/to/PICT0001.JPG path/to/PICT0002.JPG
+./charmera-studio detect --sensor-txt path/to/SENSOR.TXT
+
+# Verify SHA fingerprints & hardware compatibility of a user-provided firmware .bin
+./charmera-studio fingerprint path/to/firmware.bin --target v012_ov9732 --sensor OV9732
 
 # Build & verify a target profile
 ./charmera-studio build --profile v012_ov9732 --stock path/to/charmera-v012-2026-01-12-clean.bin --out dist/v012

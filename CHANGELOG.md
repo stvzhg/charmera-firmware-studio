@@ -4,6 +4,26 @@ All notable changes to **Charmera Firmware Studio** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-29
+
+### Added
+- **Camera Version & Sensor Detector (`studio/camera_detect.py` + upgraded `studio/photo_id.py`):**
+  - Strict JPEG template matcher (`0x590` `Generalplus/CBB3/20150615`, `0x270` bare `GPEncoder`, `0x340` `Kodak/Charmera` EXIF mod), IJG quality estimation, `exif-fix` copy detection, re-saved/edited rejection (`APP0`/`APP2`/`APP13`/`APP14`/`XMP`/`SOF2`/portrait), and `GP$322 Generalplus AviPackerV3 20140916` AVI signature check.
+  - Full `SENSOR.TXT` I²C sensor-ID probe decoder supporting `0xA7 0x01` (16-bit `OV9732` `97 32 @ 0x36`), `0xA6 0x01` (8-bit `SP140A` `14 0A @ 0x3C`), `0xA5 0x01` bus scan, and legacy 2-byte / ASCII hex dumps.
+  - Multi-photo & SD card (`DCIM/`, `HACKLOG.TXT`, `STUDIO.INI`, `HACK.INI`) scanner handling mixed pre/post-flash cards (oldest dated photo precedence + `SENSOR.TXT` definitive override).
+  - Read-only USB camera & local removable volume detector (skips network shares) identifying Generalplus MSDC devices and flagging incompatible Buildwin OR1K clones (`0219:3280`, `05e3:f12b`).
+- **Firmware Fingerprint & Compatibility Checker (`studio/fingerprint.py`):**
+  - Computes full-file SHA-256/SHA-1/`SUM32`, official `0x000000–0x168FFF` SHA-1/SHA-256/`SUM32`, software-region, code-region, and ARM vector-table SHA-256, plus offset-independent SHA-256 verification of `SP140A` (124 B) and `OV9732` (672 B) sensor init tables.
+  - Matches known clean and raw stock `v006`, `v008_test`, and `v012` dumps; rejects modified/community binaries, incompatible 1 MiB Buildwin clones, and corrupt files; warns against copying raw 2 MiB dumps directly onto SD root; checks `JH_5408*.bin` filename `SUM32`.
+  - Records `base_firmware_fingerprint` inside every build's `MANIFEST.json`.
+- **FastAPI endpoints & CLI commands:**
+  - Endpoints: `POST /api/detect/photo`, `POST /api/detect/sensor-txt`, `POST /api/detect/usb`, `POST /api/detect/folder`, `POST /api/firmware/fingerprint` (with staging for `POST /api/build` via `uploaded_rom_id`).
+  - CLI: `charmera-studio detect (--usb | --card | --photo | --sensor-txt)` and `charmera-studio fingerprint <fw.bin> [--target <profile>] [--sensor <SP140A|OV9732>]`.
+- **React Studio GUI (`DetectPage.tsx` + `BuilderPage.tsx`):**
+  - Added 7th tab **Detect & Verify FW** with one-click USB/SD scan, multi-photo/AVI analyzer, `SENSOR.TXT` decoder, full SHA fingerprint & integrity table, and handoff CTAs directly into Builder.
+  - Added inline **Upload & Verify Base FW (.bin)** picker inside `BuilderPage.tsx`.
+- **Tests:** Added `tests/test_detect_and_fingerprint.py` (30/30 tests passing).
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

@@ -16,7 +16,14 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from studio import __version__
+from studio.camera_detect import (
+    analyze_media_batch,
+    decode_sensor_txt,
+    detect_connected_usb_cameras,
+    scan_camera_folder,
+)
 from studio.compiler import BuildConfig, compile_build
+from studio.fingerprint import fingerprint_firmware_bytes
 from studio.dat_format import (
     FRAME_STYLE_NAMES,
     STAMP_MODE_NAMES,
@@ -47,6 +54,8 @@ BUILDS_ROOT = REPO_ROOT / "build" / "studio_builds"
 BUILDS_ROOT.mkdir(parents=True, exist_ok=True)
 ASSETS_ROOT = REPO_ROOT / "build" / "extracted_assets"
 ASSETS_ROOT.mkdir(parents=True, exist_ok=True)
+UPLOADED_ROMS_ROOT = REPO_ROOT / "build" / "uploaded_roms"
+UPLOADED_ROMS_ROOT.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Charmera Firmware Studio", version=__version__)
 app.add_middleware(
@@ -56,14 +65,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory active emulator sessions & build directory index
+# In-memory active emulator sessions, build directory index & staged user ROMs
 _SESSIONS: Dict[str, InteractiveSession] = {}
 _BUILDS: Dict[str, Path] = {}
+_UPLOADED_ROMS: Dict[str, Path] = {}
 
 
 class BuildRequest(BaseModel):
     profile_id: str
     build_all_1987: bool = False
+    uploaded_rom_id: Optional[str] = None
     jpeg_quality: str = "high"
     uvc_webcam: bool = False
     features: Dict[str, bool] = Field(default_factory=lambda: {
@@ -158,14 +169,97 @@ def list_profiles() -> Dict[str, Any]:
     return {"profiles": items}
 
 
+class FolderDetectRequest(BaseModel):
+    path: str
+    max_photos: int = 200
+
+
 @app.post("/api/photo-id")
 async def api_photo_id(file: UploadFile = File(...)) -> Dict[str, Any]:
     raw = await file.read()
     return identify_photo_bytes(raw)
 
 
+@app.post("/api/detect/photo")
+async def api_detect_photo(files: List[UploadFile] = File(...)) -> Dict[str, Any]:
+    items = []
+    for f in files:
+        raw = await f.read(65536)
+        items.append((f.filename or "upload.jpg", raw, None))
+    return analyze_media_batch(items)
+
+
+@app.post("/api/detect/sensor-txt")
+async def api_detect_sensor_txt(file: UploadFile = File(...)) -> Dict[str, Any]:
+    raw = await file.read(65536)
+    return decode_sensor_txt(raw)
+
+
+@app.post("/api/detect/usb")
+def api_detect_usb() -> Dict[str, Any]:
+    return detect_connected_usb_cameras()
+
+
+@app.post("/api/detect/folder")
+def api_detect_folder(req: FolderDetectRequest) -> Dict[str, Any]:
+    target = Path(req.path).expanduser()
+    if not target.is_dir():
+        raise HTTPException(status_code=400, detail=f"Folder not found or not a directory: {req.path}")
+    return scan_camera_folder(target, max_photos=max(1, min(req.max_photos, 1000)))
+
+
+@app.post("/api/firmware/fingerprint")
+async def api_firmware_fingerprint(
+    file: UploadFile = File(...),
+    target_profile_id: Optional[str] = Form(None),
+    detected_sensor: Optional[str] = Form(None),
+    stage_for_build: bool = Form(True),
+) -> Dict[str, Any]:
+    raw = await file.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Firmware file exceeds 4 MiB safety limit.")
+    report = fingerprint_firmware_bytes(
+        raw,
+        filename=file.filename or "firmware.bin",
+        target_profile_id=target_profile_id or None,
+        detected_sensor=detected_sensor or None,
+    )
+    uploaded_rom_id: Optional[str] = None
+    if stage_for_build and report["safe_as_build_base"]:
+        uploaded_rom_id = f"rom_{uuid.uuid4().hex[:12]}"
+        dest = UPLOADED_ROMS_ROOT / f"{uploaded_rom_id}.bin"
+        dest.write_bytes(raw)
+        _UPLOADED_ROMS[uploaded_rom_id] = dest
+    report["uploaded_rom_id"] = uploaded_rom_id
+    return report
+
+
 @app.post("/api/build")
 def api_build(req: BuildRequest) -> Dict[str, Any]:
+    if req.uploaded_rom_id and req.build_all_1987:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot batch-build all 1987 targets from a single uploaded firmware file.",
+        )
+
+    staged_rom_path: Optional[str] = None
+    if req.uploaded_rom_id:
+        if "/" in req.uploaded_rom_id or "\\" in req.uploaded_rom_id or ".." in req.uploaded_rom_id:
+            raise HTTPException(status_code=400, detail="Invalid uploaded_rom_id.")
+        p = _UPLOADED_ROMS.get(req.uploaded_rom_id) or (UPLOADED_ROMS_ROOT / f"{req.uploaded_rom_id}.bin")
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail="Uploaded firmware image expired or not found. Upload again.")
+        fp = fingerprint_firmware_bytes(p.read_bytes(), filename=p.name, target_profile_id=req.profile_id)
+        if not fp["safe_as_build_base"] or fp["matches_target_profile"] is False:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Uploaded firmware rejected for {req.profile_id}: {fp['verdict_title']} "
+                    + ("; ".join(fp["warnings"]) if fp["warnings"] else "")
+                ),
+            )
+        staged_rom_path = str(p)
+
     targets = ["v006_sp140a", "v008_sp140a", "v012_ov9732"] if req.build_all_1987 else [req.profile_id]
     results = []
     for pid in targets:
@@ -174,6 +268,7 @@ def api_build(req: BuildRequest) -> Dict[str, Any]:
         try:
             cfg = BuildConfig(
                 profile_id=pid,
+                stock_rom_path=staged_rom_path,
                 out_dir=str(out_dir),
                 jpeg_quality=req.jpeg_quality,
                 uvc_webcam=req.uvc_webcam,

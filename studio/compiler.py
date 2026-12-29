@@ -31,6 +31,7 @@ from studio.dat_format import (
     default_pixel_palettes,
     pack_studio_dat,
 )
+from studio.fingerprint import fingerprint_firmware_bytes
 from studio.profiles.registry import (
     REPO_ROOT,
     emit_fw_addrs_header,
@@ -197,8 +198,18 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
     else:
         raise ValueError(f"Expected 2 MiB dump or 0x169000 firmware image, got {len(stock_raw)} bytes")
 
-    # Verify unmodified factory identity against profile SHA-1
+    # Verify unmodified factory identity and cryptographic fingerprint against target profile
+    base_fp = fingerprint_firmware_bytes(
+        stock_raw,
+        filename=stock_path.name,
+        target_profile_id=cfg.profile_id,
+    )
     matched = identify_profile_by_factory_sha1(bytes(stock_full))
+    if not base_fp["safe_as_build_base"]:
+        raise ValueError(
+            f"Base firmware rejected ({base_fp['status']}): {base_fp['verdict_title']}. "
+            "Supply a clean, unmodified stock firmware image."
+        )
     if profile.get("sha1_fw") and hashlib.sha1(stock_full[:FIRMWARE_END]).hexdigest() != profile["sha1_fw"]:
         raise ValueError(
             f"Stock ROM SHA-1 mismatch for profile {cfg.profile_id!r} "
@@ -391,6 +402,16 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
         "jpeg_quality": cfg.jpeg_quality,
         "uvc_webcam": uvc_applied,
         "features": cfg.features,
+        "base_firmware_fingerprint": {
+            "filename": stock_path.name,
+            "status": base_fp["status"],
+            "detected_profile_id": base_fp["detected_profile_id"],
+            "detected_sensor": base_fp["detected_sensor"],
+            "sha256_full": base_fp["hashes"]["sha256_full"],
+            "sha1_fw": base_fp["hashes"]["sha1_fw"],
+            "sha256_fw": base_fp["hashes"]["sha256_fw"],
+            "fw_sum32": base_fp["hashes"]["fw_sum32"],
+        },
         "files": files_meta,
     }
     (out_dir / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

@@ -1,9 +1,13 @@
 import type {
   BuildRecord,
+  DetectBatchReport,
   FilmLook,
+  FirmwareFingerprintReport,
   KodakFrameCfg,
   PixelPalette,
   ProfileSummary,
+  SensorTxtReport,
+  UsbDetectReport,
   VerifyReport,
 } from "./types";
 
@@ -41,6 +45,69 @@ export async function identifyPhoto(file: File): Promise<Record<string, unknown>
   fd.append("file", file);
   const r = await fetch("/api/photo-id", { method: "POST", body: fd });
   if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function detectMediaFiles(files: File[]): Promise<DetectBatchReport> {
+  const fd = new FormData();
+  for (const f of files) fd.append("files", f);
+  const r = await fetch("/api/detect/photo", { method: "POST", body: fd });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "Detection failed");
+  }
+  return r.json();
+}
+
+export async function detectSensorTxt(file: File): Promise<SensorTxtReport> {
+  const fd = new FormData();
+  fd.append("file", file);
+  const r = await fetch("/api/detect/sensor-txt", { method: "POST", body: fd });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "SENSOR.TXT decode failed");
+  }
+  return r.json();
+}
+
+export async function detectUsbCameras(): Promise<UsbDetectReport> {
+  const r = await fetch("/api/detect/usb", { method: "POST" });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "USB detection failed");
+  }
+  return r.json();
+}
+
+export async function detectCameraFolder(path: string): Promise<DetectBatchReport> {
+  const r = await fetch("/api/detect/folder", {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ path }),
+  });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "Folder scan failed");
+  }
+  return r.json();
+}
+
+export async function fingerprintFirmware(
+  file: File,
+  targetProfileId?: string,
+  detectedSensor?: string,
+  stageForBuild = true,
+): Promise<FirmwareFingerprintReport> {
+  const fd = new FormData();
+  fd.append("file", file);
+  if (targetProfileId) fd.append("target_profile_id", targetProfileId);
+  if (detectedSensor) fd.append("detected_sensor", detectedSensor);
+  fd.append("stage_for_build", stageForBuild ? "true" : "false");
+  const r = await fetch("/api/firmware/fingerprint", { method: "POST", body: fd });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "Fingerprint check failed");
+  }
   return r.json();
 }
 

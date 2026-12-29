@@ -101,3 +101,123 @@ export interface VerifyReport {
   stages: VerifyStage[];
   manifest?: BuildManifest;
 }
+
+export interface SensorTxtReport {
+  valid: boolean;
+  format_detected: string;
+  sensor: string;
+  family: string | null;
+  recommended_profiles: string[];
+  confidence: string;
+  i2c_address: string | null;
+  chip_id_hex: string | null;
+  responders: Record<string, unknown>[];
+  raw_length: number;
+  raw_hex_preview: string;
+  explanation: string;
+}
+
+export interface DetectFileEntry {
+  filename: string;
+  type: string;
+  mtime?: number | null;
+  kind?: string;
+  family?: string | null;
+  sensor?: string;
+  header_hex?: string | null;
+  width?: number | null;
+  height?: number | null;
+  estimated_quality?: number | null;
+  software?: string | null;
+  is_camera_original?: boolean;
+  is_stock?: boolean;
+  is_generalplus?: boolean;
+  packer?: string | null;
+  confidence?: string;
+  note?: string;
+  reasons?: string[];
+}
+
+export interface DetectBatchReport {
+  source: string;
+  sensor: string;
+  family: string | null;
+  recommended_profiles: string[];
+  confidence: string;
+  is_stock: boolean | null;
+  mixed_families: boolean;
+  verdict: string;
+  caveats: string[];
+  counts: Record<string, number>;
+  mod_hints: string[];
+  sensor_txt: SensorTxtReport | null;
+  files: DetectFileEntry[];
+  scanned_path?: string;
+  used_dcim?: boolean;
+  capped?: boolean;
+}
+
+export interface UsbDetectReport {
+  platform: string;
+  usb_cameras: { name: string; vendor: string | null; vid_pid: string | null; status: string; warning: string | null }[];
+  incompatible_clones: { name: string; vendor: string | null; vid_pid: string | null; status: string; warning: string | null }[];
+  mounted_cards: { volume: string; name: string; report: DetectBatchReport }[];
+  note: string;
+}
+
+export interface FirmwareFingerprintReport {
+  filename: string;
+  size_bytes: number;
+  size_hex: string;
+  status: string;
+  verdict_title: string;
+  summary: string;
+  detected_profile_id: string | null;
+  detected_sensor: string;
+  recommended_profile_id: string | null;
+  release_match: {
+    profile_id: string;
+    display_name: string;
+    source_tree: string;
+    variant: string;
+  } | null;
+  safe_as_build_base: boolean;
+  safe_for_sd_root: boolean;
+  matches_target_profile: boolean | null;
+  matches_detected_sensor: boolean | null;
+  uploaded_rom_id?: string | null;
+  hashes: {
+    sha256_full: string;
+    sha1_full: string;
+    sum32_full: string;
+    sha1_fw: string | null;
+    sha256_fw: string | null;
+    sha256_software: string | null;
+    sha256_code: string | null;
+    sha256_vector_table: string | null;
+    fw_sum32: string | null;
+  };
+  sensor_table: {
+    sensor: string;
+    offset: string | null;
+    length: number;
+    sha256: string | null;
+    verified: boolean;
+  };
+  metadata: {
+    build_string: string | null;
+    compile_date: string | null;
+    version_stamp: string | null;
+    has_loader_mod?: boolean;
+    has_uvc_patch?: boolean;
+    has_calibration_tail?: boolean;
+  };
+  checks: { label: string; state: "pass" | "warn" | "fail"; detail: string }[];
+  warnings: string[];
+}
+
+export interface StagedBaseRom {
+  uploaded_rom_id: string;
+  filename: string;
+  report: FirmwareFingerprintReport;
+}

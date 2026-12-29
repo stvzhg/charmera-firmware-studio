@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fetchBuilds, fetchDefaults, fetchProfiles } from "./api";
 import BuilderPage from "./pages/BuilderPage";
+import DetectPage from "./pages/DetectPage";
 import EmulatorPage from "./pages/EmulatorPage";
 import FilterLabPage from "./pages/FilterLabPage";
 import FrameStudioPage from "./pages/FrameStudioPage";
@@ -12,12 +13,14 @@ import type {
   KodakFrameCfg,
   PixelPalette,
   ProfileSummary,
+  StagedBaseRom,
 } from "./types";
 
-type TabId = "builder" | "filters" | "frames" | "emulator" | "verify" | "millennium";
+type TabId = "builder" | "detect" | "filters" | "frames" | "emulator" | "verify" | "millennium";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "builder", label: "Builder" },
+  { id: "detect", label: "Detect & Verify FW" },
   { id: "filters", label: "Filter Lab" },
   { id: "frames", label: "Frame Studio" },
   { id: "emulator", label: "Emulator" },
@@ -28,6 +31,9 @@ const TABS: { id: TabId; label: string }[] = [
 export default function App() {
   const [tab, setTab] = useState<TabId>("builder");
   const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
+  const [selectedProfile, setSelectedProfile] = useState<string>("v012_ov9732");
+  const [detectedSensor, setDetectedSensor] = useState<string | null>(null);
+  const [stagedRom, setStagedRom] = useState<StagedBaseRom | null>(null);
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
   const [activeBuildId, setActiveBuildId] = useState<string>("");
   const [films, setFilms] = useState<FilmLook[]>([]);
@@ -89,12 +95,18 @@ export default function App() {
         {tab === "builder" && (
           <BuilderPage
             profiles={profiles}
+            selectedProfile={selectedProfile}
+            setSelectedProfile={setSelectedProfile}
+            detectedSensor={detectedSensor}
+            stagedRom={stagedRom}
+            setStagedRom={setStagedRom}
             builds={builds}
             films={films}
             palettes={palettes}
             kodakFrames={kodakFrames}
             themes={themes}
             onBuildsCreated={handleBuildsCreated}
+            onGoDetect={() => setTab("detect")}
             onGoVerify={(id) => {
               setActiveBuildId(id);
               setTab("verify");
@@ -103,6 +115,26 @@ export default function App() {
               setActiveBuildId(id);
               setTab("emulator");
             }}
+          />
+        )}
+        {tab === "detect" && (
+          <DetectPage
+            profiles={profiles}
+            selectedProfile={selectedProfile}
+            detectedSensor={detectedSensor}
+            onApplyDetectedCamera={(pid, sensor) => {
+              if (pid && profiles.some((p) => p.id === pid && p.status !== "awaiting_dump")) {
+                setSelectedProfile(pid);
+              }
+              if (sensor) setDetectedSensor(sensor);
+            }}
+            onUseVerifiedFirmware={(staged) => {
+              setStagedRom(staged);
+              if (staged.report.detected_profile_id) {
+                setSelectedProfile(staged.report.detected_profile_id);
+              }
+            }}
+            onGoBuilder={() => setTab("builder")}
           />
         )}
         {tab === "filters" && (
