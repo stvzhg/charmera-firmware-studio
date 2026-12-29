@@ -22,8 +22,9 @@ from studio.camera_detect import (
     detect_connected_usb_cameras,
     scan_camera_folder,
 )
-from studio.compiler import BuildConfig, compile_build
+from studio.compiler import BuildConfig, compile_build, find_arm_tool
 from studio.fingerprint import fingerprint_firmware_bytes
+from studio.paths import data_root, is_frozen, web_dist_dir
 from studio.dat_format import (
     FRAME_STYLE_NAMES,
     STAMP_MODE_NAMES,
@@ -57,11 +58,11 @@ from studio.profiles.registry import (
 )
 from studio.verifier import verify_build
 
-BUILDS_ROOT = REPO_ROOT / "build" / "studio_builds"
+BUILDS_ROOT = data_root() / "studio_builds"
 BUILDS_ROOT.mkdir(parents=True, exist_ok=True)
-ASSETS_ROOT = REPO_ROOT / "build" / "extracted_assets"
+ASSETS_ROOT = data_root() / "extracted_assets"
 ASSETS_ROOT.mkdir(parents=True, exist_ok=True)
-UPLOADED_ROMS_ROOT = REPO_ROOT / "build" / "uploaded_roms"
+UPLOADED_ROMS_ROOT = data_root() / "uploaded_roms"
 UPLOADED_ROMS_ROOT.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Charmera Firmware Studio", version=__version__)
@@ -141,7 +142,19 @@ class EmuCaptureRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
-    return {"ok": True, "version": __version__, "profiles": len(load_profiles())}
+    try:
+        find_arm_tool("gcc")
+        arm_ok = True
+    except FileNotFoundError:
+        arm_ok = False
+    return {
+        "ok": True,
+        "version": __version__,
+        "profiles": len(load_profiles()),
+        "frozen": is_frozen(),
+        "arm_toolchain_available": arm_ok,
+        "data_dir": str(data_root()),
+    }
 
 
 @app.get("/api/defaults")
@@ -568,7 +581,7 @@ async def api_import_dump(
         camera_family=info["sensor_info"]["camera_family"],
     )
     saved_path = save_custom_profile(mapped)
-    stock_dir = REPO_ROOT / "stock-firmware"
+    stock_dir = data_root() / "stock-firmware"
     stock_dir.mkdir(parents=True, exist_ok=True)
     (stock_dir / f"{mapped['id']}.bin").write_bytes(raw)
 
@@ -588,6 +601,6 @@ async def api_import_dump(
 
 
 # Serve built React frontend if web/dist exists
-WEB_DIST = REPO_ROOT / "web" / "dist"
+WEB_DIST = web_dist_dir()
 if WEB_DIST.is_dir():
     app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="static")

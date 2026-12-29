@@ -32,6 +32,7 @@ from studio.dat_format import (
     pack_studio_dat,
 )
 from studio.fingerprint import fingerprint_firmware_bytes
+from studio.paths import bundled_toolchain_bin, data_root, firmware_src_dir
 from studio.profiles.registry import (
     REPO_ROOT,
     emit_fw_addrs_header,
@@ -40,7 +41,7 @@ from studio.profiles.registry import (
     identify_profile_by_factory_sha1,
 )
 
-FIRMWARE_DIR = REPO_ROOT / "firmware"
+FIRMWARE_DIR = firmware_src_dir()
 SDK_DIR = FIRMWARE_DIR / "sdk"
 MODS_DIR = FIRMWARE_DIR / "mods"
 
@@ -103,8 +104,13 @@ class BuildConfig:
 
 
 def find_arm_tool(name: str) -> str:
-    """Locate arm-none-eabi-<name> on PATH or common Homebrew install paths."""
+    """Locate arm-none-eabi-<name> in bundled toolchain, PATH, or common Homebrew paths."""
     full = f"arm-none-eabi-{name}"
+    bundled = bundled_toolchain_bin()
+    if bundled:
+        cand = bundled / full
+        if cand.is_file():
+            return str(cand)
     hit = shutil.which(full)
     if hit:
         return hit
@@ -231,7 +237,7 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
     stamp = cfg.version_stamp or datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
     if stamp == "202505201029":
         raise ValueError("Install version stamp must differ from factory stamp 202505201029!")
-    out_dir = Path(cfg.out_dir) if cfg.out_dir else (REPO_ROOT / "build" / f"{cfg.profile_id}_{stamp}")
+    out_dir = Path(cfg.out_dir) if cfg.out_dir else (data_root() / f"{cfg.profile_id}_{stamp}")
     out_dir.mkdir(parents=True, exist_ok=True)
     frames_out = out_dir / "FRAMES"
 

@@ -8,15 +8,11 @@ import struct
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-PROFILES_DIR = Path(__file__).resolve().parent
-CUSTOM_PROFILES_DIR = PROFILES_DIR / "custom"
-REPO_ROOT = PROFILES_DIR.parent.parent
+from studio.paths import bundle_root, profiles_builtin_dir, profiles_custom_dir, stock_firmware_dirs
 
-DEFAULT_STOCK_SEARCH_DIRS = [
-    os.environ.get("CHARMERA_STOCK_DIR", ""),
-    str(REPO_ROOT / "stock-firmware"),
-    "/Volumes/agent-space/01_Projects/Hardware/2026-12-CharmeraFirmware/firmware/stock",
-]
+PROFILES_DIR = profiles_builtin_dir()
+CUSTOM_PROFILES_DIR = profiles_custom_dir()
+REPO_ROOT = bundle_root()
 
 KNOWN_STOCK_FILENAMES = {
     "v006_sp140a": [
@@ -37,7 +33,7 @@ KNOWN_STOCK_FILENAMES = {
 def load_profiles(include_templates: bool = True) -> Dict[str, Dict[str, Any]]:
     """Load all built-in and custom JSON hardware profiles."""
     profiles: Dict[str, Dict[str, Any]] = {}
-    for folder in (PROFILES_DIR, CUSTOM_PROFILES_DIR):
+    for folder in (profiles_builtin_dir(), profiles_custom_dir()):
         if not folder.exists():
             continue
         for p in sorted(folder.glob("*.json")):
@@ -56,13 +52,14 @@ def get_profile(profile_id: str) -> Dict[str, Any]:
 
 
 def save_custom_profile(profile: Dict[str, Any]) -> Path:
-    """Persist a user-imported profile (e.g., Millennium II) under studio/profiles/custom/."""
-    CUSTOM_PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+    """Persist a user-imported profile (e.g., Millennium II) under writable custom profiles dir."""
+    custom_dir = profiles_custom_dir()
+    custom_dir.mkdir(parents=True, exist_ok=True)
     safe_id = "".join(c for c in profile["id"] if c.isalnum() or c in ("_", "-"))
     if not safe_id:
         raise ValueError("Invalid profile id")
     profile["id"] = safe_id
-    out = CUSTOM_PROFILES_DIR / f"{safe_id}.json"
+    out = custom_dir / f"{safe_id}.json"
     out.write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
     return out
 
@@ -70,10 +67,7 @@ def save_custom_profile(profile: Dict[str, Any]) -> Path:
 def find_stock_rom(profile_id: str) -> Optional[Path]:
     """Locate a local stock ROM file for the given profile ID (without distributing firmware)."""
     candidates = KNOWN_STOCK_FILENAMES.get(profile_id, [])
-    for root in DEFAULT_STOCK_SEARCH_DIRS:
-        if not root:
-            continue
-        rp = Path(root)
+    for rp in stock_firmware_dirs():
         if not rp.exists():
             continue
         for rel in candidates:

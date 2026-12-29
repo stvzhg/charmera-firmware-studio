@@ -118,5 +118,6 @@ charmera-firmware-studio/
 - [x] Step 7a: Run full `.venv/bin/pytest -v` matrix (20/20 passed across `v006_sp140a`, `v008_sp140a`, `v012_ov9732`, UVC webcam builds, 6-stage Unicorn verification, codecs, profiler, API)
 - [x] Step 7b: Add Camera Version Detector (`photo_id.py`, `camera_detect.py`) & Firmware Fingerprint Checker (`fingerprint.py`), **Detect & Verify FW** tab, CLI `detect`/`fingerprint` commands, and Builder staged-ROM check (30/30 pytest passed)
 - [x] Step 7c: Add native `1440×1080` **Preview Studio** tab, bundled AI-generated stock landscape (`studio/assets/stock_landscape_1440x1080.jpg`), user image upload converter, and fast Pillow film/pixel/frame pipeline (34/34 pytest passed)
-- [ ] Step 7d: Live browser visual QA (waiting on Chrome remote debugging permission)
-- [x] Step 7e: Update workspace indexes & publish public GitHub repo `stvzhg/charmera-firmware-studio`
+- [x] Step 7d: Add standalone macOS `.app`/`.dmg`/`.zip` build target (`studio/paths.py`, `studio/desktop_app.py`, `packaging/macos/`, `scripts/build_macos_app.sh`, `scripts/verify_macos_app.py`, `Makefile`), add AS-IS disclaimer to `README.md`, and prepare `v0.0.1-alpha` GitHub pre-release
+- [ ] Step 7e: Live browser visual QA (waiting on Chrome remote debugging permission)
+- [x] Step 7f: Update workspace indexes & publish public GitHub repo `stvzhg/charmera-firmware-studio`

@@ -4,6 +4,21 @@ All notable changes to **Charmera Firmware Studio** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.1-alpha] - 2026-12-29
+
+### Added
+- **Standalone macOS `.app` / `.dmg` / `.zip` build & verification target:**
+  - `studio/paths.py`: Runtime path resolver supporting both source checkouts and frozen PyInstaller `.app` bundles (`~/Library/Application Support/Charmera Firmware Studio` writable data root).
+  - `studio/desktop_app.py`: Standalone desktop launcher serving FastAPI + React UI inside a native macOS `WKWebView` window (`pywebview`) with browser fallback and `--headless` mode for automated verification.
+  - `packaging/macos/make_icon.py`: Generates Kodak-Charmera-inspired `AppIcon.icns`.
+  - `packaging/macos/charmera_studio.spec`: PyInstaller spec bundling `web/dist`, `firmware/`, `studio/profiles/*.json`, `studio/assets/stock_landscape_1440x1080.jpg`, `unicorn`, and `capstone` dynamic libraries.
+  - `scripts/build_macos_app.sh` & `Makefile` (`macos-app`, `macos-verify`): Builds, ad-hoc signs, verifies, and packages `.dmg`, `.zip`, and `SHA256SUMS-macos.txt`.
+  - `scripts/verify_macos_app.py`: Automated end-to-end verifier exercising the frozen `.app` binary (signature, DMG integrity, static UI, health, `1440×1080` preview, `SENSOR.TXT`, SHA fingerprint, ARM7TDMI build, and full 6-stage Unicorn + Capstone verification).
+- **Documentation:** Added prominent **AS-IS / Early Alpha / Brick Risk / Zero Liability** disclaimer banner at the top of `README.md`.
+
+### Note
+- First public pre-release (`v0.0.1-alpha` / **Alpha 0.01**) consolidating features prototyped in `0.1.0`–`0.3.0`.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

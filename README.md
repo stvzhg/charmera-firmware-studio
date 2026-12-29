@@ -1,5 +1,13 @@
 # Charmera Firmware Studio
 
+> [!CAUTION]
+> **WARNING — PROVIDED "AS IS" · EARLY ALPHA DEVELOPMENT (`v0.0.1-alpha`) · USE AT YOUR OWN RISK**
+>
+> - This package and any precompiled release binaries are provided **"AS IS"**, without warranty of any kind, express or implied.
+> - This project is still under **early alpha development**. There is **no guarantee of proper functionality**, stability, or compatibility with your device.
+> - Modifying or flashing camera firmware carries a **real risk of permanently bricking, corrupting, or damaging your camera**.
+> - The creator/author **does not promise proper function** and **takes no responsibility or liability whatsoever** for any damage, bricked hardware, data loss, or other harm caused by using this software or its outputs.
+
 Modular custom firmware studio, GUI builder, **Kodak random-stamp film & pixel frame designer**, multi-hardware ARM7TDMI emulator, and fail-closed verification suite for the **Kodak Charmera** keychain digital camera (Generalplus `GPCV2247F`).
 
 Supports **all three 1987 firmware revisions** out of the box and includes an automatic anchor-matching profiler + `GP+` asset extractor ready for **Millennium / Millennium II** dumps the moment you dump your camera's SPI flash.
@@ -121,6 +129,19 @@ cd web && npm install && npm run build && cd ..
 # Auto-profile a new dump (e.g., Millennium II SPI flash dump)
 ./charmera-studio profile-dump path/to/millennium2.bin --ref-profile v012_ov9732 --extract-assets out/m2_assets
 ```
+
+### Standalone macOS Application (`.app` / `.dmg` / `.zip`)
+```bash
+# Install macOS packaging extras
+pip install -e ".[macos]"
+
+# Build & ad-hoc sign dist/Charmera Firmware Studio.app, .dmg, and .zip
+make macos-app    # or ./scripts/build_macos_app.sh
+
+# Verify the frozen .app end-to-end (UI, 1440x1080 preview, SENSOR.TXT, SHA, build, Unicorn verify)
+make macos-verify
+```
+> **Note:** Detection, SHA fingerprinting, the native `1440×1080` Preview Studio, and the bundled React UI run out of the box inside `Charmera Firmware Studio.app`. Compiling custom ARM7TDMI firmware images requires the Arm GNU Toolchain (`brew install arm-none-eabi-gcc`). Place your lawfully obtained stock ROMs in `~/Library/Application Support/Charmera Firmware Studio/stock-firmware/` (or set `CHARMERA_STOCK_DIR`).
 
 ### Run Verification Test Suite
 ```bash

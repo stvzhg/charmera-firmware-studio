@@ -31,6 +31,9 @@ original-firmware/
 *.tmp
 *.log
 *.download
+*.dmg
+*.app
+packaging/macos/build/
 
 # OS
 .DS_Store

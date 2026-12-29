@@ -21,9 +21,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
+from studio.paths import assets_dir
+
 CAMERA_WIDTH = 1440
 CAMERA_HEIGHT = 1080
-STOCK_LANDSCAPE_PATH = Path(__file__).resolve().parent / "assets" / "stock_landscape_1440x1080.jpg"
+STOCK_LANDSCAPE_PATH = assets_dir() / "stock_landscape_1440x1080.jpg"
 
 from studio.dat_format import (
     STAMP_NONE,
