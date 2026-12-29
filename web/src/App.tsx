@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchBuilds, fetchDefaults, fetchProfiles, uploadProfileStockRom } from "./api";
 import BuilderPage from "./pages/BuilderPage";
 import DetectPage from "./pages/DetectPage";
@@ -47,6 +47,47 @@ export default function App() {
   const [kodakFrames, setKodakFrames] = useState<KodakFrameCfg[]>([]);
   const [themes, setThemes] = useState<string[]>([]);
   const [loadErr, setLoadErr] = useState<string>("");
+  const [uiScale, setUiScale] = useState<number>(1);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+
+  const recomputeScale = useCallback(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const cw = Math.max(el.offsetWidth || 1360, 1);
+    const ch = Math.max(el.scrollHeight || el.offsetHeight || 1, 1);
+    const next = Math.min(vw / cw, vh / ch, 1.35);
+    const clamped = Math.max(0.25, Math.round(next * 1000) / 1000);
+    setUiScale((prev) => (Math.abs(prev - clamped) > 0.002 ? clamped : prev));
+  }, []);
+
+  useLayoutEffect(() => {
+    recomputeScale();
+  }, [tab, builds, profiles, loadErr, recomputeScale]);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    window.addEventListener("resize", recomputeScale);
+    let ro: ResizeObserver | undefined;
+    let mo: MutationObserver | undefined;
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => recomputeScale());
+      ro.observe(el);
+    }
+    if (el && typeof MutationObserver !== "undefined") {
+      mo = new MutationObserver(() => requestAnimationFrame(recomputeScale));
+      mo.observe(el, { childList: true, subtree: true, attributes: true });
+    }
+    const onLoad = () => recomputeScale();
+    window.addEventListener("load", onLoad);
+    return () => {
+      window.removeEventListener("resize", recomputeScale);
+      window.removeEventListener("load", onLoad);
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [recomputeScale]);
 
   // Once-per-version stock firmware prompt modal (shared across Builder, Verify, Emulator)
   const [romPromptPid, setRomPromptPid] = useState<string | null>(null);
@@ -112,7 +153,13 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className="viewport-frame">
+      <div
+        ref={canvasRef}
+        className="app-scale-canvas"
+        style={{ transform: `scale(${uiScale})` }}
+      >
+        <div className="app-shell">
       <header className="topbar">
         <div className="brand">
           <div className="brand-badge">CF</div>
@@ -254,6 +301,8 @@ export default function App() {
           />
         )}
       </main>
+      </div>
+      </div>
 
       {promptProfile && (
         <div

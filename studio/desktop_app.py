@@ -101,7 +101,7 @@ def main() -> None:
                 url,
                 width=1380,
                 height=900,
-                min_size=(1024, 700),
+                min_size=(640, 420),
             )
             webview.start()
             server.should_exit = True

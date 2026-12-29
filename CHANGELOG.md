@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.0.1-alpha] - 2026-12-29
 
 ### Fixed
+- **Viewport auto-scaling & scrollbar-free resize (`web/src/App.tsx`, `web/src/styles.css`, `studio/desktop_app.py`):**
+  - Wrapped the Studio UI in a viewport-locked `.viewport-frame` (`overflow: hidden`) with dynamic `ResizeObserver` / `MutationObserver` auto-scaling (`transform: scale(...)` clamped `0.25–1.35`) so every tab adapts smoothly to window resizes with no horizontal or vertical scrollbars.
+  - Lowered standalone window `min_size` to `640×420`.
 - **Standalone macOS app stock firmware persistence & reuse (`studio/paths.py`, `studio/profiles/registry.py`, `studio/server.py`, `App.tsx`, `BuilderPage.tsx`, `VerifyPage.tsx`, `EmulatorPage.tsx`):**
   - Added persistent per-profile `stock_paths.json` registry + `POST /api/profiles/{profile_id}/stock-rom` endpoint so providing a verified stock `.bin` once saves it under `~/Library/Application Support/Charmera Firmware Studio/stock-firmware/` and reuses it across **Builder**, **Verify Suite**, and **Emulator** (even across restarts).
   - Uploading a verified stock ROM via `Detect & Verify FW` now also automatically registers it for its detected profile.
