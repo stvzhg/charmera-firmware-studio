@@ -1,0 +1,22 @@
+{
+  "id": "millennium_template",
+  "display_name": "Millennium / Millennium II (Template)",
+  "camera_family": "Millennium Edition",
+  "sensor": "OV9732",
+  "status": "awaiting_dump",
+  "notes": "Drop a verified 2 MiB SPI flash dump (e.g. from Raspberry Pi 4B flashrom) into the Millennium Profiler tab to auto-map every symbol, extract exclusive GP+ frames/UI assets, and generate a runnable profile.",
+  "sha1_fw": "",
+  "id_addr": 0,
+  "id_word": 0,
+  "gain_normal": 48,
+  "hdr_offset": 512,
+  "firmware_end": 1478656,
+  "loader_ram": 0,
+  "loader_end_ram": 0,
+  "stamp_file_off": 0,
+  "quality_file_offs": [],
+  "uvc_patch_file_off": 0,
+  "addr": {},
+  "words": {},
+  "confidence": {}
+}

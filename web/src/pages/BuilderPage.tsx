@@ -1,0 +1,326 @@
+import { useState } from "react";
+import { identifyPhoto, runBuild } from "../api";
+import type {
+  BuildRecord,
+  FilmLook,
+  KodakFrameCfg,
+  PixelPalette,
+  ProfileSummary,
+} from "../types";
+
+interface Props {
+  profiles: ProfileSummary[];
+  builds: BuildRecord[];
+  films: FilmLook[];
+  palettes: PixelPalette[];
+  kodakFrames: KodakFrameCfg[];
+  themes: string[];
+  onBuildsCreated: (created: BuildRecord[]) => void;
+  onGoVerify: (buildId: string) => void;
+  onGoEmulator: (buildId: string) => void;
+}
+
+const FEATURE_META: { key: string; label: string; desc: string }[] = [
+  { key: "film_looks", label: "Film Looks Engine", desc: "16 built-in + custom STUDIO.DAT looks" },
+  { key: "pixel_fx", label: "Bayer Pixelizer & Grain", desc: "4x4/8x8 ordered dither, LUT, lottery, grain" },
+  { key: "kodak_frames", label: "Kodak Random-Stamp Frames", desc: "35mm rebates, pixel frames, DX barcode" },
+  { key: "custom_frames", label: "Stock GP+ & SD .FRM Frames", desc: "STRIP/DESKTOP/STICKERS/1987 + custom PNGs" },
+  { key: "menu_osd", label: "In-Camera PLAY Menu", desc: "Quick OSD controls in Photo mode" },
+  { key: "themes", label: "13+ UI Themes", desc: "Yellow/Azure/Mint/GB Green/Custom" },
+  { key: "ux_tweaks", label: "UX Tweaks", desc: "Boot mode, sound mutes, flash, burst" },
+  { key: "restore", label: "Safe Factory Restore", desc: "Zero-write SD restore trigger" },
+];
+
+export default function BuilderPage({
+  profiles,
+  builds,
+  films,
+  palettes,
+  kodakFrames,
+  themes,
+  onBuildsCreated,
+  onGoVerify,
+  onGoEmulator,
+}: Props) {
+  const [selectedProfile, setSelectedProfile] = useState("v012_ov9732");
+  const [buildAll, setBuildAll] = useState(false);
+  const [jpegQuality, setJpegQuality] = useState("high");
+  const [uvcWebcam, setUvcWebcam] = useState(false);
+  const [bootMode, setBootMode] = useState(1);
+  const [theme, setTheme] = useState(0);
+  const [features, setFeatures] = useState<Record<string, boolean>>({
+    film_looks: true,
+    pixel_fx: true,
+    kodak_frames: true,
+    custom_frames: true,
+    menu_osd: true,
+    themes: true,
+    ux_tweaks: true,
+    restore: true,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [idResult, setIdResult] = useState<Record<string, unknown> | null>(null);
+
+  const handlePhotoId = async (file?: File) => {
+    if (!file) return;
+    setError("");
+    try {
+      const res = await identifyPhoto(file);
+      setIdResult(res);
+      const recs = (res.recommended_profiles as string[]) || [];
+      if (recs.length > 0 && profiles.some((p) => p.id === recs[0] && p.status !== "awaiting_dump")) {
+        setSelectedProfile(recs[0]);
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleCompile = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const created = await runBuild({
+        profile_id: selectedProfile,
+        build_all_1987: buildAll,
+        jpeg_quality: jpegQuality,
+        uvc_webcam: uvcWebcam,
+        features,
+        ini_settings: { boot_mode: bootMode, theme, mute_click: 1, stamp_mode: 1 },
+        films,
+        palettes,
+        kodak_frames: kodakFrames,
+      });
+      onBuildsCreated(created);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const latest = builds[0];
+
+  return (
+    <div>
+      {error && <div className="alert err">{error}</div>}
+
+      <div className="card">
+        <h2>
+          <span>1. Target Hardware Profile</span>
+          <label className="toggle-item" style={{ padding: "5px 10px", fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={buildAll}
+              onChange={(e) => setBuildAll(e.target.checked)}
+            />
+            Batch build all 1987 targets (v006 + v008 + v012)
+          </label>
+        </h2>
+
+        <div className="grid-3">
+          {profiles.map((p) => {
+            const isTemplate = p.status === "awaiting_dump";
+            const isSel = !buildAll && selectedProfile === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`profile-card ${isSel ? "selected" : ""} ${isTemplate ? "disabled" : ""}`}
+                onClick={() => {
+                  if (!isTemplate) {
+                    setBuildAll(false);
+                    setSelectedProfile(p.id);
+                  }
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                  <strong style={{ fontSize: 13 }}>{p.display_name}</strong>
+                  <span className={`badge ${p.status === "verified" ? "ok" : isTemplate ? "warn" : ""}`}>
+                    {p.status}
+                  </span>
+                </div>
+                <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <span className="badge">{p.sensor}</span>
+                  <span className="badge">gain {p.gain_normal}</span>
+                  {p.has_local_stock && <span className="badge ok">ROM ready</span>}
+                </div>
+                <div style={{ marginTop: 6, fontSize: 11, color: "var(--muted)" }}>{p.notes}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <label className="btn" style={{ fontSize: 12 }}>
+            Identify from PICT*.JPG
+            <input
+              type="file"
+              accept="image/jpeg"
+              style={{ display: "none" }}
+              onChange={(e) => handlePhotoId(e.target.files?.[0])}
+            />
+          </label>
+          {idResult && (
+            <span className="badge warn">
+              Sensor hint: {String(idResult.sensor)} — {String(idResult.note)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="card">
+          <h2>2. Modular Features (`HACK.BIN` + `STUDIO.DAT`)</h2>
+          <div className="toggle-grid">
+            {FEATURE_META.map((f) => (
+              <label key={f.key} className="toggle-item">
+                <input
+                  type="checkbox"
+                  checked={!!features[f.key]}
+                  onChange={(e) =>
+                    setFeatures((prev) => ({ ...prev, [f.key]: e.target.checked }))
+                  }
+                />
+                <div>
+                  <div style={{ fontWeight: 600 }}>{f.label}</div>
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>{f.desc}</div>
+                </div>
+              </label>
+            ))}
+          </div>
+
+          <h3>Flash & Default Options</h3>
+          <div className="field-row">
+            <label className="field">
+              JPEG Quality
+              <select value={jpegQuality} onChange={(e) => setJpegQuality(e.target.value)}>
+                <option value="stock">Stock (85/75/80)</option>
+                <option value="high">High (92/85/90)</option>
+                <option value="ultra">Ultra (95/88/92)</option>
+              </select>
+            </label>
+            <label className="field">
+              Boot Mode
+              <select value={bootMode} onChange={(e) => setBootMode(Number(e.target.value))}>
+                <option value={0}>Stock Menu</option>
+                <option value={1}>Straight to Photo</option>
+                <option value={2}>Straight to Video</option>
+              </select>
+            </label>
+            <label className="field">
+              Default UI Theme
+              <select value={theme} onChange={(e) => setTheme(Number(e.target.value))}>
+                {themes.map((t, i) => (
+                  <option key={t} value={i}>
+                    {i}: {t}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="toggle-item" style={{ marginBottom: 14 }}>
+            <input
+              type="checkbox"
+              checked={uvcWebcam}
+              onChange={(e) => setUvcWebcam(e.target.checked)}
+            />
+            <div>
+              <div style={{ fontWeight: 600 }}>Enable USB-C UVC Webcam Patch</div>
+              <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                Verified 1-instruction BNE→NOP toggle (v006, v008_test & v012)
+              </div>
+            </div>
+          </label>
+
+          <button className="btn primary" disabled={busy} onClick={handleCompile}>
+            {busy ? "Compiling ARM7TDMI Firmware..." : buildAll ? "Compile All 1987 Targets" : `Compile ${selectedProfile}`}
+          </button>
+        </div>
+
+        <div className="card">
+          <h2>
+            <span>3. Build Output & Memory Budget</span>
+            {latest && <span className="badge ok">{latest.manifest.profile_id}</span>}
+          </h2>
+          {!latest ? (
+            <p style={{ color: "var(--muted)" }}>
+              No build compiled yet. Click <strong>Compile</strong> to build safe 0x169000-byte install/restore images and HACK.BIN.
+            </p>
+          ) : (
+            <div>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                Payload + `.bss`:{" "}
+                <strong style={{ color: "var(--text)" }}>
+                  {latest.manifest.payload_bss_end.toLocaleString()} /{" "}
+                  {latest.manifest.payload_budget_bytes.toLocaleString()} B
+                </strong>{" "}
+                ({Math.round((latest.manifest.payload_bss_end / latest.manifest.payload_budget_bytes) * 100)}%)
+              </div>
+              <div className="meter">
+                <div
+                  className="meter-fill"
+                  style={{
+                    width: `${Math.min(100, (latest.manifest.payload_bss_end / latest.manifest.payload_budget_bytes) * 100)}%`,
+                  }}
+                />
+              </div>
+              <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>
+                Loader: {latest.manifest.loader_bytes} / {latest.manifest.loader_slot_bytes} B · JPEG: {latest.manifest.jpeg_quality} · UVC:{" "}
+                {latest.manifest.uvc_webcam ? "ON" : "OFF"}
+              </div>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+                <button className="btn primary" onClick={() => onGoVerify(latest.build_id)}>
+                  Run 6-Stage Verify Suite
+                </button>
+                <button className="btn" onClick={() => onGoEmulator(latest.build_id)}>
+                  Open in Emulator
+                </button>
+              </div>
+
+              <h3>Download Artifacts</h3>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {[
+                  latest.manifest.bundle_zip,
+                  latest.manifest.install_file,
+                  latest.manifest.restore_file,
+                  "HACK.BIN",
+                  "STUDIO.DAT",
+                  "STUDIO.INI",
+                ].map((fn) => (
+                  <a
+                    key={fn}
+                    className="btn"
+                    style={{ justifyContent: "space-between", fontFamily: "var(--mono)", fontSize: 12 }}
+                    href={`/api/downloads/${latest.build_id}/${fn}`}
+                  >
+                    <span>{fn}</span>
+                    <span className="badge">
+                      {latest.manifest.files[fn]?.bytes?.toLocaleString() || ""} B
+                    </span>
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {builds.length > 1 && (
+        <div className="card">
+          <h2>Recent Builds</h2>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {builds.slice(0, 8).map((b) => (
+              <button key={b.build_id} className="btn" onClick={() => onGoVerify(b.build_id)}>
+                <span style={{ fontFamily: "var(--mono)", fontSize: 12 }}>{b.build_id}</span>
+                <span className="badge">{b.manifest.sensor}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

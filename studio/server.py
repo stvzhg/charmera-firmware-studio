@@ -1,0 +1,399 @@
+"""FastAPI backend for Charmera Firmware Studio GUI."""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from studio import __version__
+from studio.compiler import BuildConfig, compile_build
+from studio.dat_format import (
+    FRAME_STYLE_NAMES,
+    STAMP_MODE_NAMES,
+    default_film_looks,
+    default_kodak_frames,
+    default_pixel_palettes,
+)
+from studio.emulator import InteractiveSession
+from studio.frames_codec import (
+    image_to_png_bytes,
+    make_test_photo,
+    pack_custom_frm,
+    render_kodak_frame_preview,
+    render_pixel_fx_preview,
+)
+from studio.photo_id import identify_photo_bytes
+from studio.profiles.profiler import extract_gp_resources, inspect_rom, map_profile_from_reference
+from studio.profiles.registry import (
+    REPO_ROOT,
+    find_stock_rom,
+    get_profile,
+    load_profiles,
+    save_custom_profile,
+)
+from studio.verifier import verify_build
+
+BUILDS_ROOT = REPO_ROOT / "build" / "studio_builds"
+BUILDS_ROOT.mkdir(parents=True, exist_ok=True)
+ASSETS_ROOT = REPO_ROOT / "build" / "extracted_assets"
+ASSETS_ROOT.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="Charmera Firmware Studio", version=__version__)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# In-memory active emulator sessions & build directory index
+_SESSIONS: Dict[str, InteractiveSession] = {}
+_BUILDS: Dict[str, Path] = {}
+
+
+class BuildRequest(BaseModel):
+    profile_id: str
+    build_all_1987: bool = False
+    jpeg_quality: str = "high"
+    uvc_webcam: bool = False
+    features: Dict[str, bool] = Field(default_factory=lambda: {
+        "film_looks": True,
+        "pixel_fx": True,
+        "kodak_frames": True,
+        "custom_frames": True,
+        "menu_osd": True,
+        "themes": True,
+        "ux_tweaks": True,
+        "restore": True,
+    })
+    ini_settings: Dict[str, Any] = Field(default_factory=dict)
+    films: Optional[List[Dict[str, Any]]] = None
+    palettes: Optional[List[Dict[str, Any]]] = None
+    kodak_frames: Optional[List[Dict[str, Any]]] = None
+    custom_theme: Optional[Dict[str, str]] = None
+
+
+class VerifyRequest(BaseModel):
+    build_id: str
+    include_thumbnails: bool = True
+
+
+class PreviewRequest(BaseModel):
+    mode: str = "kodak"  # kodak | pixel | both
+    frame_cfg: Optional[Dict[str, Any]] = None
+    palette: Optional[Dict[str, Any]] = None
+    seed: Optional[int] = None
+    sequential_num: int = 42
+    image_b64: Optional[str] = None
+
+
+class EmuStartRequest(BaseModel):
+    build_id: str
+    profile_id: Optional[str] = None
+
+
+class EmuButtonRequest(BaseModel):
+    session_id: str
+    button: str
+
+
+class EmuCaptureRequest(BaseModel):
+    session_id: str
+    width: int = 800
+    height: int = 600
+    kodak_frame_idx: Optional[int] = None
+    stamp_mode: Optional[int] = None
+    pixel_mode: Optional[int] = None
+
+
+@app.get("/api/health")
+def health() -> Dict[str, Any]:
+    return {"ok": True, "version": __version__, "profiles": len(load_profiles())}
+
+
+@app.get("/api/defaults")
+def get_defaults() -> Dict[str, Any]:
+    return {
+        "films": default_film_looks(),
+        "palettes": default_pixel_palettes(),
+        "kodak_frames": default_kodak_frames(),
+        "frame_styles": FRAME_STYLE_NAMES,
+        "stamp_modes": STAMP_MODE_NAMES,
+        "themes": [
+            "YELLOW", "AZURE", "MINT", "SAKURA", "GRAPE", "CHERRY", "SILVER",
+            "GB GREEN", "RAINBOW", "SUNSET", "CANDY", "POLKA", "GINGHAM", "CUSTOM",
+        ],
+    }
+
+
+@app.get("/api/profiles")
+def list_profiles() -> Dict[str, Any]:
+    items = []
+    for pid, p in load_profiles(include_templates=True).items():
+        stock = find_stock_rom(pid)
+        items.append({
+            "id": pid,
+            "display_name": p.get("display_name", pid),
+            "camera_family": p.get("camera_family", ""),
+            "sensor": p.get("sensor", "UNKNOWN"),
+            "status": p.get("status", "verified"),
+            "notes": p.get("notes", ""),
+            "sha1_fw": p.get("sha1_fw", ""),
+            "gain_normal": p.get("gain_normal", 32),
+            "has_local_stock": stock is not None,
+            "loader_ram": f"0x{int(p['loader_ram']):05X}" if p.get("loader_ram") else None,
+            "symbol_count": len(p.get("addr", {})),
+            "mapping_summary": p.get("mapping_summary"),
+        })
+    return {"profiles": items}
+
+
+@app.post("/api/photo-id")
+async def api_photo_id(file: UploadFile = File(...)) -> Dict[str, Any]:
+    raw = await file.read()
+    return identify_photo_bytes(raw)
+
+
+@app.post("/api/build")
+def api_build(req: BuildRequest) -> Dict[str, Any]:
+    targets = ["v006_sp140a", "v008_sp140a", "v012_ov9732"] if req.build_all_1987 else [req.profile_id]
+    results = []
+    for pid in targets:
+        build_id = f"{pid}_{uuid.uuid4().hex[:8]}"
+        out_dir = BUILDS_ROOT / build_id
+        try:
+            cfg = BuildConfig(
+                profile_id=pid,
+                out_dir=str(out_dir),
+                jpeg_quality=req.jpeg_quality,
+                uvc_webcam=req.uvc_webcam,
+                features=req.features,
+                ini_settings=req.ini_settings or {},
+                films=req.films,
+                palettes=req.palettes,
+                kodak_frames=req.kodak_frames,
+                custom_theme=req.custom_theme,
+            )
+            manifest = compile_build(cfg)
+            _BUILDS[build_id] = out_dir
+            results.append({"build_id": build_id, "manifest": manifest})
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Build failed for {pid}: {exc}") from exc
+    return {"builds": results}
+
+
+@app.get("/api/builds")
+def api_list_builds() -> Dict[str, Any]:
+    items = []
+    for d in sorted(BUILDS_ROOT.iterdir(), reverse=True):
+        mf = d / "MANIFEST.json"
+        if d.is_dir() and mf.is_file():
+            _BUILDS[d.name] = d
+            items.append({"build_id": d.name, "manifest": json.loads(mf.read_text(encoding="utf-8"))})
+    return {"builds": items[:25]}
+
+
+@app.post("/api/verify")
+def api_verify(req: VerifyRequest) -> Dict[str, Any]:
+    build_dir = _BUILDS.get(req.build_id) or (BUILDS_ROOT / req.build_id)
+    if not build_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Build {req.build_id} not found")
+    try:
+        return verify_build(build_dir, run_emulator=True, include_thumbnails=req.include_thumbnails)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/downloads/{build_id}/{filename}")
+def api_download(build_id: str, filename: str) -> FileResponse:
+    if ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    build_dir = _BUILDS.get(build_id) or (BUILDS_ROOT / build_id)
+    target = build_dir / filename
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    return FileResponse(target, filename=filename)
+
+
+@app.post("/api/preview/frame")
+def api_preview_frame(req: PreviewRequest) -> Dict[str, Any]:
+    if req.image_b64:
+        raw = base64.b64decode(req.image_b64.split(",", 1)[-1])
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+    else:
+        img = make_test_photo(800, 600)
+
+    meta: Dict[str, Any] = {}
+    if req.mode in ("pixel", "both") and req.palette:
+        img = render_pixel_fx_preview(img, req.palette)
+    if req.mode in ("kodak", "both") and req.frame_cfg:
+        img, meta = render_kodak_frame_preview(img, req.frame_cfg, seed=req.seed, sequential_num=req.sequential_num)
+
+    png = image_to_png_bytes(img)
+    return {"png_b64": base64.b64encode(png).decode("ascii"), "meta": meta}
+
+
+@app.post("/api/frames/pack-frm")
+async def api_pack_frm(
+    file: UploadFile = File(...),
+    name: str = Form("CUSTOM"),
+    stamp_mode: int = Form(1),
+) -> Response:
+    raw = await file.read()
+    img = Image.open(io.BytesIO(raw)).convert("RGBA")
+    blob, meta = pack_custom_frm(img, name=name, stamp_mode=stamp_mode)
+    return Response(
+        content=blob,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name[:8].upper() or "CUSTOM"}.FRM"',
+            "X-FRM-Nudged-Pairs": str(meta["nudged_pairs"]),
+        },
+    )
+
+
+@app.post("/api/emulator/start")
+def api_emu_start(req: EmuStartRequest) -> Dict[str, Any]:
+    build_dir = _BUILDS.get(req.build_id) or (BUILDS_ROOT / req.build_id)
+    if not build_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Build not found")
+    manifest = json.loads((build_dir / "MANIFEST.json").read_text(encoding="utf-8"))
+    pid = req.profile_id or manifest["profile_id"]
+    profile = get_profile(pid)
+    stock_p = find_stock_rom(pid)
+    if not stock_p:
+        raise HTTPException(status_code=400, detail=f"Stock ROM not found for {pid}")
+
+    # Use build's own loader image when running on matching target, else target stock ROM
+    if pid == manifest["profile_id"] and (build_dir / "loader_full_2mb.internal.bin").is_file():
+        rom = (build_dir / "loader_full_2mb.internal.bin").read_bytes()
+    else:
+        raw = stock_p.read_bytes()
+        rom = raw + b"\xff" * (0x200000 - len(raw)) if len(raw) == 0x169000 else raw
+
+    hack_bytes = (build_dir / "HACK.BIN").read_bytes()
+    ini_text = (build_dir / "STUDIO.INI").read_text(encoding="utf-8") if (build_dir / "STUDIO.INI").is_file() else ""
+    studio_dat = (build_dir / "STUDIO.DAT").read_bytes() if (build_dir / "STUDIO.DAT").is_file() else b""
+    sess = InteractiveSession(
+        profile=profile,
+        rom_bytes=rom,
+        payload_bytes=hack_bytes,
+        map_path=build_dir / "HACK.map",
+        ini_text=ini_text,
+        studio_dat=studio_dat,
+    )
+    boot = sess.boot()
+    sid = uuid.uuid4().hex[:12]
+    _SESSIONS[sid] = sess
+    lcd_png = sess.render_preview_png()
+    return {
+        "session_id": sid,
+        "profile_id": pid,
+        "boot": boot,
+        "lcd_png_b64": base64.b64encode(lcd_png).decode("ascii"),
+    }
+
+
+@app.post("/api/emulator/button")
+def api_emu_button(req: EmuButtonRequest) -> Dict[str, Any]:
+    sess = _SESSIONS.get(req.session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Emulator session expired")
+    res = sess.press_button(req.button)
+    return {
+        "button": res["button"],
+        "menu_open": res["menu_open"],
+        "film_mode": res["film_mode"],
+        "film_name": res["film_name"],
+        "kodak_frame_idx": res["kodak_frame_idx"],
+        "pixel_mode": res["pixel_mode"],
+        "isp_log": res["isp_log"],
+        "lcd_png_b64": base64.b64encode(res["lcd_png"]).decode("ascii"),
+    }
+
+
+@app.post("/api/emulator/capture")
+def api_emu_capture(req: EmuCaptureRequest) -> Dict[str, Any]:
+    sess = _SESSIONS.get(req.session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Emulator session expired")
+    if req.kodak_frame_idx is not None and "kodak_frame_set_index" in sess.syms:
+        sess.call_symbol("kodak_frame_set_index", r0=req.kodak_frame_idx)
+    if req.stamp_mode is not None and "kodak_stamp_set_mode" in sess.syms:
+        sess.call_symbol("kodak_stamp_set_mode", r0=req.stamp_mode)
+    if req.pixel_mode is not None and "pixel_set_mode" in sess.syms:
+        sess.call_symbol("pixel_set_mode", r0=req.pixel_mode)
+    cap = sess.simulate_capture(width=req.width, height=req.height)
+    return {
+        "width": cap["width"],
+        "height": cap["height"],
+        "canary_pre_ok": cap["canary_pre_ok"],
+        "canary_post_ok": cap["canary_post_ok"],
+        "stamped_number": cap["stamped_number"],
+        "stamped_batch": cap["stamped_batch"],
+        "stamped_label": cap["stamped_label"],
+        "png_b64": base64.b64encode(cap["png_bytes"]).decode("ascii"),
+    }
+
+
+@app.post("/api/profiles/import-dump")
+async def api_import_dump(
+    file: UploadFile = File(...),
+    ref_profile_id: str = Form("v012_ov9732"),
+    profile_id: str = Form("millennium_ii"),
+    display_name: str = Form("Millennium II (Imported)"),
+    extract_assets: bool = Form(True),
+) -> Dict[str, Any]:
+    raw = await file.read()
+    info = inspect_rom(raw)
+    if not info["spii_ok"]:
+        raise HTTPException(status_code=400, detail="Not a valid Generalplus SPII Charmera dump")
+
+    ref_prof = get_profile(ref_profile_id)
+    ref_rom_path = find_stock_rom(ref_profile_id)
+    if not ref_rom_path:
+        raise HTTPException(status_code=400, detail=f"Reference ROM for {ref_profile_id} not found locally")
+    ref_rom = ref_rom_path.read_bytes()
+
+    mapped = map_profile_from_reference(
+        target_rom=raw,
+        ref_rom=ref_rom,
+        ref_profile=ref_prof,
+        profile_id=profile_id,
+        display_name=display_name,
+        camera_family=info["sensor_info"]["camera_family"],
+    )
+    saved_path = save_custom_profile(mapped)
+    stock_dir = REPO_ROOT / "stock-firmware"
+    stock_dir.mkdir(parents=True, exist_ok=True)
+    (stock_dir / f"{mapped['id']}.bin").write_bytes(raw)
+
+    extracted = []
+    if extract_assets and info["gp_resource_count"] > 0:
+        out_dir = ASSETS_ROOT / mapped["id"]
+        extracted = extract_gp_resources(raw, out_dir, convert_frames=True)
+
+    return {
+        "saved_profile": str(saved_path.name),
+        "inspection": info,
+        "mapping_summary": mapped["mapping_summary"],
+        "confidence": mapped["confidence"],
+        "extracted_count": len(extracted),
+        "extracted_assets": extracted[:30],
+    }
+
+
+# Serve built React frontend if web/dist exists
+WEB_DIST = REPO_ROOT / "web" / "dist"
+if WEB_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="static")

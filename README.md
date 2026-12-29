@@ -1,0 +1,143 @@
+# Charmera Firmware Studio
+
+Modular custom firmware studio, GUI builder, **Kodak random-stamp film & pixel frame designer**, multi-hardware ARM7TDMI emulator, and fail-closed verification suite for the **Kodak Charmera** keychain digital camera (Generalplus `GPCV2247F`).
+
+Supports **all three 1987 firmware revisions** out of the box and includes an automatic anchor-matching profiler + `GP+` asset extractor ready for **Millennium / Millennium II** dumps the moment you dump your camera's SPI flash.
+
+> **Disclaimer & Safety Notice:** This project is independent and **not affiliated with, endorsed by, or sponsored by Kodak, Reto, or Generalplus**. Zero manufacturer firmware binaries are included or distributed in this repository. Modifying camera firmware carries a risk of bricking—always charge the battery, back up your flash chip when possible, and **never** copy a raw 2 MiB (`0x200000`) chip dump directly onto a microSD card as `JH_5408*.bin`.
+
+---
+
+## Architecture
+
+```text
+  React + Vite Studio GUI (web/)
+            │
+            ▼
+  FastAPI Backend & CLI (studio/server.py, studio/cli.py)
+     ├── Hardware Registry & Millennium Auto-Profiler (studio/profiles/)
+     ├── ARM7TDMI Compiler & SD Bundler (studio/compiler.py)
+     ├── GP420 / GPZP / .FRM Frame Codec (studio/frames_codec.py)
+     ├── Multi-Hardware Unicorn Emulator (studio/emulator.py)
+     └── 6-Stage Verification Test Suite (studio/verifier.py)
+            │
+            ▼
+  Safe Flash Output (0x169000 B)         Hot-Swappable SD Payload (≤ 64 KiB)
+  • JH_5408<stamp>_<sum>.bin (install)   • HACK.BIN  (loader.S target-guarded PIE)
+  • JH_5408202505201029_<sum>.bin (rst)  • STUDIO.DAT (filters, palettes, frames)
+                                         • STUDIO.INI + FRAMES/*.FRM
+```
+
+Why a **hybrid SD-loader** (`loader.S` + `HACK.BIN` + `STUDIO.DAT`)?
+1. You only run the safe `0x169000`-byte SD updater **once** (the stock updater's trailing 64 KiB erase lands harmlessly on the settings block at `0x170000`, never wrapping around to `0x010000`).
+2. Toggling features, editing film looks, adding custom Bayer pixel palettes, or creating new random-stamped Kodak film frames updates files on the SD card—**no reflashing SPI flash**.
+3. Removing `HACK.BIN` (or booting without a card) cleanly disables every runtime modification.
+
+---
+
+## Hardware Support Matrix
+
+| Profile ID | Camera Revision | Sensor | Factory Build | FW SHA-1 (`0x000000–0x168FFF`) | Runtime ID Guard | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `v006_sp140a` | **1987 Old (Wave 1)** | SuperPix `SP140A` | `v006` (Oct 14 2025) | `d1f21227…4a63` | `0xDEAD4 = 0x000DAC59` | Verified in Unicorn emulator |
+| `v008_sp140a` | **1987 Old (Wave 2)** | SuperPix `SP140A` | `v008_test` (Nov 19 2025) | `91499bd3…3e33` | `0xDE760 = 0x000DA8E5` | Verified in Unicorn emulator |
+| `v012_ov9732` | **1987 New** | OmniVision `OV9732` | `v012` (Jan 12 2026) | `2cc13517…5fce` | `0xDEB88 = 0x000DAD0D` | Verified in Unicorn emulator (`48/32` gain scale) |
+| `millennium_template` | **Millennium / Millennium II** | `OV9732` (expected) | *Awaiting dump* | *Auto-detected* | *Auto-mapped* | Ready via **Millennium Profiler** (`profiler.py`) |
+
+> **Important:** Hardware profiles never contain manufacturer firmware. Supply your own lawfully obtained clean stock dumps locally via `CHARMERA_STOCK_DIR` or upload them in the GUI.
+
+---
+
+## Feature Set
+
+- **Film Look Engine (`FEAT_FILM_LOOKS`):** 16 built-in Kodak/creative film stocks + up to 24 user-authored looks in `STUDIO.DAT` (ISP U/V offset & gain auto-scaled per sensor, 128-word gamma S-curve, black-lift fade, EV, WB, edge sharpness, stock filter visibility mask).
+- **Ordered Bayer Pixelizer, Lottery & Grain (`FEAT_PIXEL_FX`):** Clean-room MIT 4×4/8×8 ordered Bayer + RGB555 redmean-weighted LUT pixelizer (`2×2` Detailed & `4×4` Soft block scales), built-in presets (Teal & Orange, Moss & Plum, Green Screen, GB 4-Green, Amber CRT, Red Darkroom, 1-bit Halftone) + custom 2–8 color palettes, Color Lottery (`L1`–`L3`), and film grain.
+- **Kodak Film Frame & Random Number Stamper (`FEAT_KODAK_FRAMES`):**
+  - Procedural film rebates: `KODAK_NEG_AMBER`, `KODAK_NEG_DARK`, `KODAK_SLIDE`, `KODAK_BW`.
+  - **Pixel-art frames:** `PIXEL_KODAK_FILM` (chunky dithered film rebate, pixelated sprocket holes & pixel edge text) and `PIXEL_HANDHELD` (retro handheld/CRT bezel with corner brackets & status bar).
+  - Entropy-seeded PRNG (`fw_ticks()` + 64-sample `GP420` sensor LSB hash + capture counter):
+    - `RANDOM_ROLL36`: Random 35mm roll number `00`–`36` (`► 24` / `24A`), random 4-digit emulsion batch code, and **DX latent-image edge barcode** derived from the frame number.
+    - `RANDOM_RANGE`: Custom `[min..max]` range with prefix/suffix formatting.
+    - `SEQUENTIAL`: Uses the camera's `PICTnnnn` number.
+    - Optional retro `'87`–`'99` 7-segment orange quartz date-back stamp.
+- **Stock `GP+` & Unlimited Custom `.FRM` Frames (`FEAT_CUSTOM_FRAMES`):** Use the 4 built-in `GP+` frames (`STRIP`, `DESKTOP`, `STICKERS`, `1987`) on any filter, or import transparent PNGs to pack unlimited SD-card `C:\FRAMES\*.FRM` overlays with optional random-number stamp anchors (and optional `Z_FIXED` `GPZP` injection into `GP+`).
+- **In-Camera Menu, Themes & UX Tweaks:** `PLAY` quick-settings overlay menu (`FEAT_MENU_OSD`), 13 built-in + custom `RGB565` UI themes (`FEAT_THEMES`), boot mode / sound mutes / flash override / burst / language lock / remember filter (`FEAT_UX_TWEAKS`), and zero-write safe factory restore (`FEAT_RESTORE`).
+- **Flash-Level Build Options:** Stock / High (`92/85/90`) / Ultra (`95/88/92`) JPEG quality and optional 1-instruction **UVC Webcam** patch (`0300001a` → `0000a0e1`) verified across `v006`, `v008_test`, and `v012`.
+- **6-Stage Fail-Closed Verifier & Multi-Hardware Emulator:** Tests static flash safety, NOR-flash SD updater install & byte-exact factory restore, loader execution & cross-hardware mismatch guard, Capstone patch audit, filter/menu execution (`48/32` gain scaling), and 8-shot random Kodak frame captures with buffer guard canaries.
+
+---
+
+## Quickstart
+
+### Prerequisites
+- Python **3.11+** (tested with 3.13)
+- **Arm GNU Toolchain** (`arm-none-eabi-gcc`, `arm-none-eabi-as`, `arm-none-eabi-ld`, `arm-none-eabi-objcopy`, `arm-none-eabi-objdump`, `arm-none-eabi-nm`)
+  - macOS: `brew install arm-none-eabi-gcc`
+- Node.js **20+** (only needed to rebuild `web/dist`)
+
+### Setup & Launch GUI
+```bash
+git clone https://github.com/stvzhg/charmera-firmware-studio.git
+cd charmera-firmware-studio
+
+python3.13 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+
+# Build frontend (if not already built)
+cd web && npm install && npm run build && cd ..
+
+# Launch Studio GUI + API at http://127.0.0.1:8408
+./charmera-studio serve
+```
+
+### CLI Usage
+```bash
+# Identify camera sensor family from an original PICT*.JPG
+./charmera-studio identify path/to/PICT0001.JPG
+
+# Build & verify a target profile
+./charmera-studio build --profile v012_ov9732 --stock path/to/charmera-v012-2026-01-12-clean.bin --out dist/v012
+./charmera-studio verify --build-dir dist/v012 --stock path/to/charmera-v012-2026-01-12-clean.bin
+
+# Auto-profile a new dump (e.g., Millennium II SPI flash dump)
+./charmera-studio profile-dump path/to/millennium2.bin --ref-profile v012_ov9732 --extract-assets out/m2_assets
+```
+
+### Run Verification Test Suite
+```bash
+.venv/bin/pytest -v
+```
+
+---
+
+## Credits & Upstream Ecosystem
+
+This studio synthesizes ideas, reverse-engineering findings, and community standards from the following Kodak Charmera open-source projects:
+
+- **[Hyperlite-Media/charmera-film-mods](https://github.com/Hyperlite-Media/charmera-film-mods)** (*MIT*) — Pioneered the `HACK.BIN` SD-card loader architecture, film look controls, sprocket film border concept, in-camera `PLAY` menu, and safe `0x169000` SD update sizing.
+- **[99z/charmera-ex](https://github.com/99z/charmera-ex)** (*0BSD / MIT*) — Multi-build address mapping (`v008` & `v012`), `48/32` chroma gain scaling insight, Unicorn emulator harness, 13 UI themes, stock `GP+` frame loading, Color Lottery, grain, and `v012` Millennium Edition verification.
+- **[ctrlaltjakub/hackmera](https://github.com/ctrlaltjakub/hackmera)** (*0BSD / MIT*) — Web-based film simulation lab UX, configurable stock filter masking, `STUDIO.DAT`/binary config packing inspiration, and direct-transfer workflow ideas.
+- **[daemond-dev/charmera-toolkit](https://github.com/daemond-dev/charmera-toolkit)** (*MIT*) — Fail-closed verification philosophy, `PICT*.JPG` sensor identification rules, `GP+` / `GPZP` (`Z_FIXED`, `luma=140`) frame format specs, EXIF date repair logic, and hardware SPI backup/recovery documentation.
+- **[filmicgaze/charmera-raw](https://github.com/filmicgaze/charmera-raw)** (*MIT*) — `OV9732` `v012` open-gate sensor research and exposure/verification rigor.
+- **[yeahdef/charmera-print](https://github.com/yeahdef/charmera-print)** (*MIT*) — Photo header checks, USB mode transition notes, and `v012`/`v006` build-script validation patterns.
+- **[benbadio/keychain-camera-plus](https://github.com/benbadio/keychain-camera-plus)** (*MIT*) — Single-instruction `U_DISK.GPZ` → `PC_CAM.GPZ` USB-C UVC webcam patch (`0300001a` → `0000a0e1`), extended and verified here across `v006`, `v008_test`, and `v012`.
+- **[Demon0H/charmera-more-pixel-filters](https://github.com/Demon0H/charmera-more-pixel-filters)** (*MITNC-1.0*) — Cited for conceptual inspiration (dual-scale Bayer pixel filter presets) and `v006`/`v012` hardware findings only. **Zero code from that repository is copied or included here**; our ordered Bayer + RGB555 redmean-LUT pixelizer is implemented clean-room under MIT (inspired by the MIT `retro-pixelizer` concept).
+- **[Khimira/Project-Sirius](https://github.com/Khimira/Project-Sirius)** — Early static triage (`SPII` container & entropy analysis) reference.
+- **[the-dumping-grounds](https://github.com/the-dumping-grounds)** — Clean public reference stock firmware archives for repair and offline verification:
+  - [`charmera-firmware-v006`](https://github.com/the-dumping-grounds/charmera-firmware-v006) (`SP140A` Wave 1)
+  - [`charmera-firmware-v008_test`](https://github.com/the-dumping-grounds/charmera-firmware-v008_test) (`SP140A` Wave 2)
+  - [`charmera-firmware-v012`](https://github.com/the-dumping-grounds/charmera-firmware-v012) (`OV9732`)
+- **[azbezd/charmera-sboy](https://github.com/azbezd/charmera-sboy)** (*MIT*) — Buildwin OR1K alternate-hardware research reference *(explicitly noted: **incompatible** with Generalplus `GPCV2247F` Kodak Charmera cameras)*.
+
+---
+
+## Documentation
+
+- [Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
+- [Agent & Contributor Guidelines](AGENTS.md)
+- [Changelog](CHANGELOG.md)
+
+## License
+
+All original code, documentation, and tooling in this repository are licensed under the **[MIT License](LICENSE)**. Third-party names and trademarks belong to their respective owners; Kodak firmware binaries are excluded.

@@ -1,0 +1,37 @@
+# Python & environments
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+
+# Node / Frontend
+web/node_modules/
+web/dist/
+npm-debug.log*
+
+# Build artifacts & generated firmware (NEVER commit vendor firmware!)
+build/
+dist/
+out/
+stock-firmware/
+backups/
+original-firmware/
+*.bin
+*.BIN
+*.elf
+*.o
+*.map
+*.zip
+*.frm
+*.FRM
+*.dat
+*.DAT
+*.tmp
+*.log
+*.download
+
+# OS
+.DS_Store
+Thumbs.db
