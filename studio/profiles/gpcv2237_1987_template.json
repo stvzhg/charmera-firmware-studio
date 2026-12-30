@@ -1,0 +1,22 @@
+{
+  "id": "gpcv2237_1987_template",
+  "display_name": "1987 GPCV2237_CardCam (Future Expansion)",
+  "camera_family": "1987 GPCV2237_CardCam",
+  "sensor": "TBD",
+  "status": "awaiting_dump",
+  "notes": "Future expansion for 1987 Charmera units writing Generalplus/GPCV2237_CardCam EXIF (1440x1080, Q≈98, embedded thumbnail). Do NOT flash v006/v008_test/v012 directly — dump the 2 MiB SPI flash and import it in the Millennium Profiler tab to auto-map symbols and generate a verified profile.",
+  "sha1_fw": "",
+  "id_addr": 0,
+  "id_word": 0,
+  "gain_normal": 48,
+  "hdr_offset": 512,
+  "firmware_end": 1478656,
+  "loader_ram": 0,
+  "loader_end_ram": 0,
+  "stamp_file_off": 0,
+  "quality_file_offs": [],
+  "uvc_patch_file_off": 0,
+  "addr": {},
+  "words": {},
+  "confidence": {}
+}

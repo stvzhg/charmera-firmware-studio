@@ -32,6 +32,7 @@ from studio.dat_format import (
     default_film_looks,
     default_kodak_frames,
     default_pixel_palettes,
+    default_stock_frames,
     pack_studio_dat,
 )
 from studio.fingerprint import fingerprint_firmware_bytes
@@ -102,6 +103,7 @@ class BuildConfig:
     palettes: Optional[List[Dict[str, Any]]] = None
     kodak_frames: Optional[List[Dict[str, Any]]] = None
     standalone_frames: Optional[List[Dict[str, Any]]] = None
+    stock_frames: Optional[List[int]] = None
     custom_frames: Optional[List[Dict[str, Any]]] = None
     custom_frame_blobs: Dict[str, bytes] = field(default_factory=dict)  # filename -> .FRM bytes
     custom_theme: Optional[Dict[str, str]] = None
@@ -266,10 +268,11 @@ def _resolve_pipeline(cfg: BuildConfig) -> Dict[str, Any]:
             "v_gain": int(entry.get("v_gain", 32)),
             "border_type": btype,
             "border_idx": int(entry.get("border_idx", 0)),
+            "pixel_idx": int(entry.get("pixel_idx", 0)),
             "frame_name": frame_name,
         })
 
-    # Stage 2B: Append selected standalone frame entries (frame without color filter)
+    # Stage 2B: Append selected standalone Kodak/Pixel frame entries (frame without color filter)
     for kf in selected_standalone:
         mapped = _register_kframe(kf)
         fname = str(kf.get("name", "FRAME"))[:11]
@@ -288,6 +291,7 @@ def _resolve_pipeline(cfg: BuildConfig) -> Dict[str, Any]:
             "border_type": 1,
             "border_idx": mapped,
             "flags": 0,
+            "pixel_idx": 0,
         }
         compiled_films.append(frame_entry)
         compiled_entries_meta.append({
@@ -300,23 +304,97 @@ def _resolve_pipeline(cfg: BuildConfig) -> Dict[str, Any]:
             "v_gain": 32,
             "border_type": 1,
             "border_idx": mapped,
+            "pixel_idx": 0,
             "frame_name": fname,
         })
 
-    if len(compiled_films) > MAX_FILMS:
-        raise ValueError(
-            f"Total selected filter + standalone frame entries ({len(compiled_films)}) "
-            f"exceeds STUDIO.DAT limit ({MAX_FILMS})."
-        )
+    # Stage 2C: Append selected built-in GP+ stock frames (STRIP, DESKTOP, STICKERS, 1987)
+    stock_catalog = {s["index"]: s for s in default_stock_frames()}
+    selected_stock = [int(i) for i in (cfg.stock_frames or []) if int(i) in stock_catalog]
+    for sf_idx in dict.fromkeys(selected_stock):
+        sf_info = stock_catalog[sf_idx]
+        sf_name = str(sf_info["name"])[:11]
+        sf_entry = {
+            "name": sf_name,
+            "u_off": 0,
+            "v_off": 0,
+            "u_gain": 32,
+            "v_gain": 32,
+            "contrast": 0,
+            "fade": 0,
+            "ev_step": 6,
+            "wb": 0,
+            "sharpness": 0,
+            "grain": 0,
+            "border_type": 2,
+            "border_idx": sf_idx,
+            "flags": 0,
+            "pixel_idx": 0,
+        }
+        compiled_films.append(sf_entry)
+        compiled_entries_meta.append({
+            "index": len(compiled_films) - 1,
+            "name": sf_name,
+            "kind": "stock_frame",
+            "u_off": 0,
+            "v_off": 0,
+            "u_gain": 32,
+            "v_gain": 32,
+            "border_type": 2,
+            "border_idx": sf_idx,
+            "pixel_idx": 0,
+            "frame_name": sf_info["stock_name"],
+        })
 
-    # Pixel palettes (only when pixel_fx core feature is enabled)
+    # Stage 2D: Pixel palettes — register each selected palette as a selectable camera mode (UP/DOWN)
     if core_features["pixel_fx"]:
         packed_palettes = [dict(p) for p in (cfg.palettes if cfg.palettes is not None else default_pixel_palettes())][:MAX_PALETTES]
     else:
         packed_palettes = []
 
+    for p_idx, pal in enumerate(packed_palettes):
+        pname = str(pal.get("name", f"PIXEL {p_idx + 1}"))[:11]
+        pal_entry = {
+            "name": pname,
+            "u_off": 0,
+            "v_off": 0,
+            "u_gain": 32,
+            "v_gain": 32,
+            "contrast": 0,
+            "fade": 0,
+            "ev_step": 6,
+            "wb": 0,
+            "sharpness": 0,
+            "grain": 0,
+            "border_type": 0,
+            "border_idx": 0,
+            "flags": 0,
+            "pixel_idx": p_idx + 1,
+        }
+        compiled_films.append(pal_entry)
+        compiled_entries_meta.append({
+            "index": len(compiled_films) - 1,
+            "name": pname,
+            "kind": "palette",
+            "u_off": 0,
+            "v_off": 0,
+            "u_gain": 32,
+            "v_gain": 32,
+            "border_type": 0,
+            "border_idx": 0,
+            "pixel_idx": p_idx + 1,
+            "frame_name": "",
+        })
+
+    if len(compiled_films) > MAX_FILMS:
+        raise ValueError(
+            f"Total selected filter + frame + palette modes ({len(compiled_films)}) "
+            f"exceeds STUDIO.DAT limit ({MAX_FILMS})."
+        )
+
     effective_features = {
         **core_features,
+        "custom_frames": core_features["custom_frames"] or len(selected_stock) > 0,
         "film_looks": film_flag or len(compiled_films) > 0,
         "kodak_frames": (kodak_flag and len(packed_kframes) > 0) or len(selected_standalone) > 0 or any(e["border_type"] == 1 for e in compiled_entries_meta),
     }
@@ -579,6 +657,7 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
         "camera_family": profile.get("camera_family"),
         "built_at": datetime.now(timezone.utc).isoformat(),
         "version_stamp": stamp,
+        "output_dir": str(out_dir.resolve()),
         "install_file": install_name,
         "restore_file": restore_name,
         "bundle_zip": bundle_zip.name,

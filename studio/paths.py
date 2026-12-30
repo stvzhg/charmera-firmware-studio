@@ -66,6 +66,29 @@ def stock_paths_file() -> Path:
     return data_root() / "stock_paths.json"
 
 
+def builds_index_file() -> Path:
+    """Persistent JSON map of {build_id: /path/to/build_dir} for custom output paths."""
+    return data_root() / "builds_index.json"
+
+
+def app_location_dir() -> Path:
+    """Directory where the standalone app bundle/binary is located (or build/studio_builds in dev)."""
+    if is_frozen():
+        exe = Path(sys.executable).resolve()
+        # macOS .app bundle: <parent>/<App>.app/Contents/MacOS/<binary>
+        if platform.system() == "Darwin":
+            for parent in exe.parents:
+                if parent.name.endswith(".app"):
+                    return parent.parent
+        return exe.parent
+    return data_root() / "studio_builds"
+
+
+def default_firmware_output_dir() -> Path:
+    """Default folder prompted when compiling firmware (standalone app location)."""
+    return app_location_dir()
+
+
 def stock_firmware_dirs() -> List[Path]:
     """Candidate directories for user-supplied stock firmware dumps (evaluated dynamically)."""
     dirs: List[Path] = []

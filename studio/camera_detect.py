@@ -420,6 +420,7 @@ def analyze_media_batch(items: List[Tuple[str, bytes, Optional[float]]]) -> Dict
         "photos_total": 0,
         "stock_sp140a_exif": 0,
         "stock_ov9732_bare": 0,
+        "stock_gpcv2237_exif": 0,
         "mod_v012_exif": 0,
         "resaved_or_edited": 0,
         "exif_fix_copy": 0,
@@ -594,6 +595,23 @@ def analyze_media_batch(items: List[Tuple[str, bytes, Optional[float]]]) -> Dict
                 "At least one SP140A unit (charmera-ex#1) shipped without EXIF too.",
                 "If live view freezes after flashing v012, use SENSOR.TXT to confirm the sensor.",
             ]
+    elif "GPCV2237" in families_seen:
+        source = "photos"
+        sensor = "UNKNOWN (Generalplus GPCV2237_CardCam)"
+        family = "GPCV2237"
+        recommended = ["gpcv2237_1987_template", "millennium_template"]
+        n_ok = counts["stock_gpcv2237_exif"]
+        confidence = "high"
+        is_stock = len(mod_hints) == 0
+        verdict = (
+            f"{n_ok} genuine camera-original photo(s) matched Generalplus GPCV2237_CardCam "
+            "(1440×1080, GPEncoder, embedded EXIF thumbnail). This is a newer/alternate Generalplus "
+            "revision distinct from 1987 v006/v008_test (CBB3) and v012 (bare 0x270)."
+        )
+        caveats = [
+            "Do NOT flash 1987 v006/v008_test/v012 firmware onto a GPCV2237_CardCam camera without verifying hardware.",
+            "Dump the camera's SPI flash and import it in the Millennium Profiler tab to safely map addresses.",
+        ]
     elif counts["avi_generalplus"] > 0:
         source = "avi"
         sensor = "UNKNOWN (Generalplus confirmed)"
@@ -633,8 +651,9 @@ def analyze_media_batch(items: List[Tuple[str, bytes, Optional[float]]]) -> Dict
     }
 
 
-def scan_camera_folder(path: Path, max_photos: int = 200) -> Dict[str, Any]:
+def scan_camera_folder(path: Path | str, max_photos: int = 200) -> Dict[str, Any]:
     """Read-only scan of an SD card root or DCIM/photo folder (reads max 64 KiB per media file)."""
+    path = Path(path)
     if not path.is_dir():
         raise FileNotFoundError(f"Directory not found: {path}")
 
@@ -666,6 +685,8 @@ def scan_camera_folder(path: Path, max_photos: int = 200) -> Dict[str, Any]:
     for root, dirs, files in os.walk(media_root):
         dirs.sort()
         for fn in sorted(files):
+            if fn.startswith("."):
+                continue
             low = fn.lower()
             if low.endswith((".jpg", ".jpeg", ".avi")):
                 p = Path(root) / fn

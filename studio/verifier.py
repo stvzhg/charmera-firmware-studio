@@ -387,6 +387,16 @@ def verify_build(
                         f"FAIL [entry #{idx} {exp_name}]: ISP mismatch (expected {exp_call}, log={isp_trace})"
                     )
                 else:
+                    exp_px = int(exp.get("pixel_idx", 0))
+                    if exp_px > 0 and "pixel_mode" in sess.syms:
+                        got_px = sess.call_symbol("pixel_mode")
+                        if got_px != exp_px:
+                            s5_ok = False
+                            entry_mismatches += 1
+                            s5_details.append(
+                                f"FAIL [entry #{idx} {exp_name}]: pixel_mode()={got_px}, expected {exp_px}"
+                            )
+                            continue
                     verified_entries.append(f"{fw_name} ({exp['kind']})")
             if entry_mismatches == 0:
                 s5_details.append(
@@ -499,6 +509,24 @@ def verify_build(
                 s6_details.append(f"FAIL: canary corruption on filter-only entry {filter_no_frame['name']}")
             else:
                 s6_details.append(f"PASS: filter-only entry '{filter_no_frame['name']}' (no frame) capture & bounds OK")
+        stock_entry = next((e for e in expected_entries if e["kind"] == "stock_frame"), None)
+        if stock_entry:
+            sess.call_symbol("film_select_mode", r0=stock_entry["index"])
+            cap_sf = sess.simulate_capture(800, 600, img=base_photo)
+            if not cap_sf["canary_pre_ok"] or not cap_sf["canary_post_ok"]:
+                s6_ok = False
+                s6_details.append(f"FAIL: canary corruption on stock GP+ frame {stock_entry['name']}")
+            else:
+                s6_details.append(f"PASS: stock GP+ frame '{stock_entry['name']}' capture & bounds OK")
+        pal_entry = next((e for e in expected_entries if e["kind"] == "palette"), None)
+        if pal_entry:
+            sess.call_symbol("film_select_mode", r0=pal_entry["index"])
+            cap_pal = sess.simulate_capture(800, 600, img=base_photo)
+            if not cap_pal["canary_pre_ok"] or not cap_pal["canary_post_ok"]:
+                s6_ok = False
+                s6_details.append(f"FAIL: canary corruption on pixel palette mode {pal_entry['name']}")
+            else:
+                s6_details.append(f"PASS: pixel palette mode '{pal_entry['name']}' capture & bounds OK")
     elif feats.get("film_looks", True) and expected_entries:
         base_photo = make_test_photo(800, 600)
         sess.call_symbol("film_select_mode", r0=0)

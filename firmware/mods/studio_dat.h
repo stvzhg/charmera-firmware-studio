@@ -6,7 +6,7 @@
 
 #define STUDIO_DAT_VERSION 1
 
-#define MAX_STUDIO_FILMS          32
+#define MAX_STUDIO_FILMS          48
 #define MAX_STUDIO_PALETTES       16
 #define MAX_STUDIO_KODAK_FRAMES   16
 #define MAX_STUDIO_CUSTOM_FRAMES  16
@@ -65,7 +65,8 @@ typedef struct __attribute__((packed)) {
     u8   border_type; /* 0=off, 1=kodak_frame, 2=stock GP+ frame, 3=custom SD .FRM */
     u8   border_idx;
     u8   flags;
-    u8   reserved[3];
+    u8   pixel_idx;   /* 0=off, 1..N=activate STUDIO.DAT pixel palette on mode select */
+    u8   reserved[2];
 } StudioFilmLook;
 
 typedef struct __attribute__((packed)) {

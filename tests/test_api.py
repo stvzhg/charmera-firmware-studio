@@ -26,6 +26,7 @@ def test_health_and_profiles(monkeypatch: pytest.MonkeyPatch):
     assert isinstance(body["missing_stock_profiles"], list)
     assert isinstance(body["all_ready"], bool)
     assert isinstance(body["setup_command"], str)
+    assert isinstance(body["default_output_dir"], str) and len(body["default_output_dir"]) > 0
 
     r_doc = client.get("/api/doctor")
     assert r_doc.status_code == 200
@@ -48,7 +49,7 @@ def test_health_and_profiles(monkeypatch: pytest.MonkeyPatch):
     rp = client.get("/api/profiles")
     assert rp.status_code == 200
     ids = {p["id"] for p in rp.json()["profiles"]}
-    assert {"v006_sp140a", "v008_sp140a", "v012_ov9732", "millennium_template"}.issubset(ids)
+    assert {"v006_sp140a", "v008_sp140a", "v012_ov9732", "gpcv2237_1987_template", "millennium_template"}.issubset(ids)
 
 
 def test_preview_kodak_and_pixel():
@@ -65,10 +66,26 @@ def test_preview_kodak_and_pixel():
 
 
 @pytest.mark.skipif(not HAS_ARM_GCC, reason="arm-none-eabi-gcc not installed")
-def test_api_build_verify_and_emulator_flow():
-    rb = client.post("/api/build", json={"profile_id": "v012_ov9732", "jpeg_quality": "high"})
+def test_api_build_verify_and_emulator_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    custom_out = tmp_path / "custom_fw_out"
+    rb = client.post("/api/build", json={
+        "profile_id": "v012_ov9732",
+        "jpeg_quality": "high",
+        "output_dir": str(custom_out),
+    })
     assert rb.status_code == 200, rb.text
-    build_id = rb.json()["builds"][0]["build_id"]
+    b0 = rb.json()["builds"][0]
+    build_id = b0["build_id"]
+    assert Path(b0["manifest"]["output_dir"]).parent == custom_out.resolve()
+
+    # Verify reveal endpoint launches OS file manager on the custom build folder
+    import studio.server as server_mod
+    launched = []
+    monkeypatch.setattr(server_mod.subprocess, "Popen", lambda cmd: launched.append(cmd))
+    r_rev = client.post(f"/api/builds/{build_id}/reveal")
+    assert r_rev.status_code == 200
+    assert r_rev.json()["ok"] is True
+    assert len(launched) == 1 and str(custom_out.resolve()) in launched[0][1]
 
     rv = client.post("/api/verify", json={"build_id": build_id, "include_thumbnails": True})
     assert rv.status_code == 200, rv.text

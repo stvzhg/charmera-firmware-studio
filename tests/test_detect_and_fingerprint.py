@@ -174,6 +174,18 @@ def test_photo_id_exact_templates_and_rejection():
     assert sp["is_camera_original"] is True
     assert sp["estimated_quality"] == 85
 
+    # Genuine Generalplus GPCV2237_CardCam original (SOI->APP1(thumb)->SOF0->COM->...->SOS, no Software tag)
+    bare98 = make_synthetic_ov9732_bare_jpg(quality=98)
+    gp2237_exif = _make_tiff_exif("Generalplus", "GPCV2237_CardCam", None)
+    gp2237_jpg = b"\xff\xd8" + _pad_app1(gp2237_exif, 0x2000) + bare98[2:]
+    gp2237 = identify_photo_bytes(gp2237_jpg)
+    assert gp2237["kind"] == "stock_gpcv2237_exif"
+    assert gp2237["family"] == "GPCV2237"
+    assert gp2237["is_camera_original"] is True
+    assert gp2237["is_stock"] is True
+    assert gp2237["confidence"] == "high"
+    assert "gpcv2237_1987_template" in gp2237["recommended_profiles"]
+
     ov = identify_photo_bytes(make_synthetic_ov9732_bare_jpg(quality=92))
     assert ov["kind"] == "stock_ov9732_bare"
     assert ov["sensor"] == "OV9732"

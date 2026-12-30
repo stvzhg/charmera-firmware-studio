@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fingerprintFirmware, identifyPhoto, runBuild } from "../api";
+import { fingerprintFirmware, identifyPhoto, pickOutputFolder, revealBuildFolder, runBuild } from "../api";
 import type {
   BuildRecord,
   FilmLook,
@@ -7,6 +7,7 @@ import type {
   PixelPalette,
   ProfileSummary,
   StagedBaseRom,
+  StockFrameDef,
 } from "../types";
 
 interface Props {
@@ -18,10 +19,13 @@ interface Props {
   setStagedRom: (rom: StagedBaseRom | null) => void;
   ensureStockRom: (profileId: string, onReady?: () => void) => void;
   onProfilesChanged: () => void;
+  defaultOutputDir: string;
+  platform: string;
   builds: BuildRecord[];
   films: FilmLook[];
   palettes: PixelPalette[];
   kodakFrames: KodakFrameCfg[];
+  stockFrames: StockFrameDef[];
   themes: string[];
   onBuildsCreated: (created: BuildRecord[]) => void;
   onGoDetect: () => void;
@@ -47,10 +51,13 @@ export default function BuilderPage({
   setStagedRom,
   ensureStockRom,
   onProfilesChanged,
+  defaultOutputDir,
+  platform,
   builds,
   films,
   palettes,
   kodakFrames,
+  stockFrames,
   themes,
   onBuildsCreated,
   onGoDetect,
@@ -73,12 +80,30 @@ export default function BuilderPage({
   const [selectedFilmIdx, setSelectedFilmIdx] = useState<number[]>([]);
   const [filmFrameEnabled, setFilmFrameEnabled] = useState<Record<number, boolean>>({});
   const [selectedFrameIdx, setSelectedFrameIdx] = useState<number[]>([]);
+  const [selectedStockIdx, setSelectedStockIdx] = useState<number[]>([]);
   const [selectedPaletteIdx, setSelectedPaletteIdx] = useState<number[]>([]);
-  const [addonSubTab, setAddonSubTab] = useState<"filters" | "frames" | "palettes">("filters");
+  const [addonSubTab, setAddonSubTab] = useState<"filters" | "frames" | "stock" | "palettes">("filters");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [idResult, setIdResult] = useState<Record<string, unknown> | null>(null);
   const [romCheckMsg, setRomCheckMsg] = useState("");
+  const [compilePromptOpen, setCompilePromptOpen] = useState(false);
+  const [outputDir, setOutputDir] = useState("");
+  const [pickingDir, setPickingDir] = useState(false);
+  const [revealMsg, setRevealMsg] = useState("");
+
+  useEffect(() => {
+    if (defaultOutputDir && !outputDir) {
+      setOutputDir(defaultOutputDir);
+    }
+  }, [defaultOutputDir]);
+
+  const revealLabel =
+    platform === "windows"
+      ? "Show in Explorer"
+      : platform === "darwin"
+        ? "Show in Finder"
+        : "Open Folder";
 
   useEffect(() => {
     if (films.length > 0 && selectedFilmIdx.length === 0) {
@@ -97,6 +122,12 @@ export default function BuilderPage({
       setSelectedFrameIdx(kodakFrames.map((_, i) => i));
     }
   }, [kodakFrames]);
+
+  useEffect(() => {
+    if (stockFrames.length > 0 && selectedStockIdx.length === 0) {
+      setSelectedStockIdx(stockFrames.map((s) => s.index));
+    }
+  }, [stockFrames]);
 
   useEffect(() => {
     if (palettes.length > 0 && selectedPaletteIdx.length === 0) {
@@ -147,9 +178,43 @@ export default function BuilderPage({
     }
   };
 
-  const handleCompile = async () => {
+  const handleOpenCompilePrompt = () => {
+    setError("");
+    setRevealMsg("");
+    if (!outputDir && defaultOutputDir) setOutputDir(defaultOutputDir);
+    setCompilePromptOpen(true);
+  };
+
+  const handleBrowseOutputDir = async () => {
+    setPickingDir(true);
+    try {
+      const res = await pickOutputFolder(outputDir || defaultOutputDir);
+      if (!res.cancelled && res.path) {
+        setOutputDir(res.path);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPickingDir(false);
+    }
+  };
+
+  const handleRevealBuild = async (buildId: string) => {
+    setError("");
+    setRevealMsg("");
+    try {
+      const res = await revealBuildFolder(buildId);
+      setRevealMsg(`Opened ${res.path}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleCompile = async (chosenDir?: string) => {
+    setCompilePromptOpen(false);
     setBusy(true);
     setError("");
+    setRevealMsg("");
     try {
       // Pipeline Step 2: collect selected film filters (preserving per-entry frame toggle) & standalone frames
       const chosenFilms = selectedFilmIdx
@@ -173,11 +238,17 @@ export default function BuilderPage({
         profile_id: selectedProfile,
         build_all_1987: buildAll && !stagedRom,
         uploaded_rom_id: stagedRom ? stagedRom.uploaded_rom_id : undefined,
+        output_dir: (chosenDir ?? outputDir).trim() || undefined,
         jpeg_quality: jpegQuality,
         uvc_webcam: uvcWebcam,
         features: {
           ...features,
-          film_looks: chosenFilms.length > 0 || chosenStandaloneFrames.length > 0,
+          custom_frames: features.custom_frames || selectedStockIdx.length > 0,
+          film_looks:
+            chosenFilms.length > 0 ||
+            chosenStandaloneFrames.length > 0 ||
+            selectedStockIdx.length > 0 ||
+            chosenPalettes.length > 0,
           kodak_frames:
             chosenStandaloneFrames.length > 0 ||
             chosenFilms.some((f) => f.border_type === 1),
@@ -187,6 +258,7 @@ export default function BuilderPage({
         palettes: chosenPalettes,
         kodak_frames: kodakFrames,
         standalone_frames: chosenStandaloneFrames,
+        stock_frames: selectedStockIdx,
       });
       onBuildsCreated(created);
     } catch (e) {
@@ -307,8 +379,12 @@ export default function BuilderPage({
           <h2>
             <span>2. Modular Pipeline (`HACK.BIN` + `STUDIO.DAT`)</span>
             <span className="badge ok">
-              {Object.values(features).filter(Boolean).length} features → {selectedFilmIdx.length} filters +{" "}
-              {selectedFrameIdx.length} frames
+              {Object.values(features).filter(Boolean).length} features →{" "}
+              {selectedFilmIdx.length +
+                selectedFrameIdx.length +
+                selectedStockIdx.length +
+                (features.pixel_fx ? selectedPaletteIdx.length : 0)}{" "}
+              modes
             </span>
           </h2>
 
@@ -353,7 +429,15 @@ export default function BuilderPage({
               style={{ padding: "5px 10px", fontSize: 12 }}
               onClick={() => setAddonSubTab("frames")}
             >
-              Standalone Frames ({selectedFrameIdx.length}/{kodakFrames.length})
+              Kodak / Pixel Frames ({selectedFrameIdx.length}/{kodakFrames.length})
+            </button>
+            <button
+              type="button"
+              className={`btn ${addonSubTab === "stock" ? "primary" : ""}`}
+              style={{ padding: "5px 10px", fontSize: 12 }}
+              onClick={() => setAddonSubTab("stock")}
+            >
+              Stock GP+ Frames ({selectedStockIdx.length}/{stockFrames.length})
             </button>
             {features.pixel_fx && (
               <button
@@ -466,6 +550,46 @@ export default function BuilderPage({
             </div>
           )}
 
+          {addonSubTab === "stock" && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSelectedStockIdx(stockFrames.map((s) => s.index))}
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSelectedStockIdx([])}
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="toggle-grid" style={{ maxHeight: 190, overflowY: "auto" }}>
+                {stockFrames.map((sf) => (
+                  <label key={sf.index} className="toggle-item" style={{ padding: "6px 8px", fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={selectedStockIdx.includes(sf.index)}
+                      onChange={() => toggleIndex(selectedStockIdx, sf.index, setSelectedStockIdx)}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{sf.name}</div>
+                      <div style={{ fontSize: 10, color: "var(--muted)" }}>
+                        Built-in GP+ stock frame ({sf.stock_name})
+                      </div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
           {addonSubTab === "palettes" && features.pixel_fx && (
             <div style={{ marginBottom: 12 }}>
               <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
@@ -549,7 +673,7 @@ export default function BuilderPage({
             </div>
           </label>
 
-          <button className="btn primary" disabled={busy} onClick={handleCompile}>
+          <button className="btn primary" disabled={busy} onClick={handleOpenCompilePrompt}>
             {busy ? "Compiling ARM7TDMI Firmware..." : buildAll ? "Compile All 1987 Targets" : `Compile ${selectedProfile}`}
           </button>
         </div>
@@ -581,13 +705,38 @@ export default function BuilderPage({
                   }}
                 />
               </div>
-              <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 8 }}>
                 Loader: {latest.manifest.loader_bytes} / {latest.manifest.loader_slot_bytes} B · JPEG: {latest.manifest.jpeg_quality} · UVC:{" "}
                 {latest.manifest.uvc_webcam ? "ON" : "OFF"}
               </div>
+              {latest.manifest.output_dir && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    fontFamily: "var(--mono)",
+                    color: "var(--muted)",
+                    background: "var(--panel-2)",
+                    border: "1px solid var(--border)",
+                    borderRadius: 6,
+                    padding: "6px 8px",
+                    marginBottom: 10,
+                    wordBreak: "break-all",
+                  }}
+                >
+                  Saved to: {latest.manifest.output_dir}
+                </div>
+              )}
+              {revealMsg && <div className="alert ok" style={{ fontSize: 12, marginBottom: 10 }}>{revealMsg}</div>}
 
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
-                <button className="btn primary" onClick={() => onGoVerify(latest.build_id)}>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => void handleRevealBuild(latest.build_id)}
+                >
+                  {revealLabel}
+                </button>
+                <button className="btn" onClick={() => onGoVerify(latest.build_id)}>
                   Run 6-Stage Verify Suite
                 </button>
                 <button className="btn" onClick={() => onGoEmulator(latest.build_id)}>
@@ -633,6 +782,82 @@ export default function BuilderPage({
                 <span className="badge">{b.manifest.sensor}</span>
               </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {compilePromptOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="compile-dir-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.72)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 20,
+            zIndex: 1050,
+          }}
+        >
+          <div className="card" style={{ maxWidth: 540, width: "100%", marginBottom: 0 }}>
+            <h2 id="compile-dir-title">
+              <span>Choose Firmware Output Folder</span>
+              <span className="badge">{buildAll ? "All 1987" : selectedProfile}</span>
+            </h2>
+            <p style={{ fontSize: 13, color: "var(--muted)", marginTop: 0 }}>
+              Compiled firmware files (<code>JH_5408*.bin</code>, <code>HACK.BIN</code>,{" "}
+              <code>STUDIO.DAT</code>, <code>STUDIO.INI</code>, and SD bundle <code>.zip</code>)
+              will be saved inside a new build subfolder at this location:
+            </p>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
+              <input
+                type="text"
+                value={outputDir}
+                onChange={(e) => setOutputDir(e.target.value)}
+                placeholder={defaultOutputDir || "/path/to/output"}
+                style={{ flex: 1 }}
+              />
+              <button
+                type="button"
+                className="btn"
+                disabled={pickingDir}
+                onClick={() => void handleBrowseOutputDir()}
+              >
+                {pickingDir ? "Opening..." : "Browse…"}
+              </button>
+            </div>
+            {defaultOutputDir && outputDir !== defaultOutputDir && (
+              <div style={{ marginBottom: 10 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "4px 9px", fontSize: 11 }}
+                  onClick={() => setOutputDir(defaultOutputDir)}
+                >
+                  Reset to Default ({defaultOutputDir})
+                </button>
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setCompilePromptOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={!outputDir.trim()}
+                onClick={() => void handleCompile(outputDir)}
+              >
+                Compile &amp; Save
+              </button>
+            </div>
           </div>
         </div>
       )}

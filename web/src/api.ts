@@ -9,6 +9,7 @@ import type {
   PreviewImageInfo,
   ProfileSummary,
   SensorTxtReport,
+  StockFrameDef,
   UsbDetectReport,
   VerifyReport,
 } from "./types";
@@ -31,6 +32,7 @@ export async function fetchDefaults(): Promise<{
   films: FilmLook[];
   palettes: PixelPalette[];
   kodak_frames: KodakFrameCfg[];
+  stock_frames: StockFrameDef[];
   frame_styles: Record<string, string>;
   stamp_modes: Record<string, string>;
   themes: string[];
@@ -160,6 +162,28 @@ export async function runBuild(payload: Record<string, unknown>): Promise<BuildR
   }
   const d = await r.json();
   return d.builds;
+}
+
+export async function pickOutputFolder(initialDir?: string): Promise<{ cancelled: boolean; path: string | null }> {
+  const r = await fetch("/api/system/pick-folder", {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ initial_dir: initialDir || undefined }),
+  });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "Folder picker failed");
+  }
+  return r.json();
+}
+
+export async function revealBuildFolder(buildId: string): Promise<{ ok: boolean; path: string; platform: string }> {
+  const r = await fetch(`/api/builds/${encodeURIComponent(buildId)}/reveal`, { method: "POST" });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || "Failed to open folder");
+  }
+  return r.json();
 }
 
 export async function runVerify(buildId: string): Promise<VerifyReport> {

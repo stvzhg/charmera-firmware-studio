@@ -25,6 +25,7 @@ export interface HealthReport {
   arm_toolchain_available: boolean;
   data_dir: string;
   stock_dir: string;
+  default_output_dir: string;
   dependencies: DependencyItem[];
   missing_dependencies: string[];
   stock_firmware: StockFirmwareCheck[];
@@ -95,16 +96,23 @@ export interface KodakFrameCfg {
   suffix: string;
 }
 
+export interface StockFrameDef {
+  index: number;
+  name: string;
+  stock_name: string;
+}
+
 export interface CompiledEntryMeta {
   index: number;
   name: string;
-  kind: "filter" | "frame";
+  kind: "filter" | "frame" | "stock_frame" | "palette";
   u_off: number;
   v_off: number;
   u_gain: number;
   v_gain: number;
   border_type: number;
   border_idx: number;
+  pixel_idx?: number;
   frame_name: string;
 }
 
@@ -122,6 +130,7 @@ export interface BuildManifest {
   camera_family: string;
   built_at: string;
   version_stamp: string;
+  output_dir?: string;
   install_file: string;
   restore_file: string;
   bundle_zip: string;

@@ -7,15 +7,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.0.1-alpha] - 2026-12-29
 
 ### Added
+- **Compile Output Path Prompt & Finder/Explorer Reveal (`studio/paths.py`, `studio/server.py`, `web/src/pages/BuilderPage.tsx`):**
+  - Added a compile-time **Choose Firmware Output Folder** prompt defaulting to the directory where the standalone app is located (`default_output_dir`, with editable path + native **Browse…** folder picker via `POST /api/system/pick-folder`).
+  - Persisted custom build locations in `builds_index.json` so builds saved anywhere remain accessible in Verify Suite, Emulator, and Downloads.
+  - Added `POST /api/builds/{build_id}/reveal` and a post-compile **Show in Finder** (macOS) / **Show in Explorer** (Windows) / **Open Folder** (Linux) button showing the saved output path.
 - **Charmera Studio Doctor (`studio/server.py`, `web/src/pages/DoctorPage.tsx`, `web/src/App.tsx`):**
   - Renamed the startup check prompt to **Charmera Studio Doctor** and added a dedicated **Studio Doctor** tab (`GET /api/doctor` & `GET /api/health`).
   - Checks both ARM7TDMI toolchain dependencies (`arm-none-eabi-gcc`, `arm-none-eabi-binutils` with platform-specific copyable setup command) and per-version stock firmware ROMs (`v006_sp140a`, `v008_sp140a`, `v012_ov9732`) with inline `Select .bin` file pickers per version, **Recheck**, and a persisted **"Do not show next time"** checkbox.
-- **Pipeline Methodology for Modular Features & Filter/Frame Addons (`studio/compiler.py`, `firmware/mods/film_looks.c`, `studio/verifier.py`, `web/src/pages/BuilderPage.tsx`, `web/src/pages/EmulatorPage.tsx`):**
-  - Redesigned the build flow into a 2-stage pipeline: **Step 1** applies selected core firmware features (`menu_osd`, `themes`, `ux_tweaks`, `pixel_fx`, `custom_frames`, `restore`); **Step 2** appends each selected film filter (configured per-entry with or without a frame) and each selected standalone Kodak/Pixel frame (without a color filter) directly to `STUDIO.DAT` (bumped `MAX_STUDIO_FILMS` to 32, zero combinatorial explosion).
-  - Updated `BuilderPage` with clear subcategories (**Step 1 · Core Firmware Features** and **Step 2 · Filter & Frame Addons** with Film Filters, Standalone Frames, and Pixel Palettes sub-tabs) and updated `EmulatorPage` to list the build's exact compiled entries.
-  - Upgraded `studio/verifier.py` Stage 5 & 6 to test every enabled core feature individually and verify every selected filter/frame entry appears in the compiled ARM7TDMI firmware (`film_count`, `film_name_at`, scaled ISP chroma gains, `kodak_frame_count`, `kodak_frame_name`, and guard-canary captures).
+- **Pipeline Methodology for Modular Features & Filter/Frame Addons (`studio/compiler.py`, `firmware/mods/film_looks.c`, `firmware/mods/studio_dat.h`, `studio/verifier.py`, `web/src/pages/BuilderPage.tsx`, `web/src/pages/EmulatorPage.tsx`):**
+  - Redesigned the build flow into a 2-stage pipeline: **Step 1** applies selected core firmware features (`menu_osd`, `themes`, `ux_tweaks`, `pixel_fx`, `custom_frames`, `restore`); **Step 2** appends each selected film filter (with or without a frame), standalone Kodak/Pixel frame, built-in **Stock GP+ Frame** (`STRIP`, `DESKTOP`, `STICKERS`, `1987`), and **Pixel Palette** (stored via `StudioFilmLook.pixel_idx` so pressing **UP/DOWN** directly activates palettes as camera modes!) directly into `STUDIO.DAT` (bumped `MAX_STUDIO_FILMS` to 48, zero combinatorial explosion).
+  - Simplified `EmulatorPage` capture preview to match real camera hardware: removed artificial override dropdowns and cycle exclusively through compiled modes via **UP/DOWN**.
+  - Upgraded `studio/verifier.py` Stage 5 & 6 to test every enabled core feature individually and verify every selected filter, custom frame, stock GP+ frame, and pixel palette mode appears and functions in the compiled ARM7TDMI firmware.
 
 ### Fixed
+- **Camera photo & SD card detector (`studio/photo_id.py`, `studio/camera_detect.py`):**
+  - Added genuine camera-original recognition for `Generalplus / GPCV2237_CardCam` (`1440×1080`, `Q≈98`, `GPEncoder`, `SOI→APP1→SOF0→COM→2×DQT→DRI→4×DHT→SOS` with embedded EXIF thumbnail) and added a `gpcv2237_1987_template` (`awaiting_dump`) future-expansion hardware profile alongside `millennium_template`.
+  - Skipped macOS `._*` AppleDouble hidden files during `scan_camera_folder` and accepted both `str` and `Path` inputs.
 - **Viewport auto-scaling & scrollbar-free resize (`web/src/App.tsx`, `web/src/styles.css`, `studio/desktop_app.py`):**
   - Wrapped the Studio UI in a viewport-locked `.viewport-frame` (`overflow: hidden`) with dynamic `ResizeObserver` / `MutationObserver` auto-scaling (`transform: scale(...)` clamped `0.25–1.35`) so every tab adapts smoothly to window resizes with no horizontal or vertical scrollbars.
   - Lowered standalone window `min_size` to `640×420`.

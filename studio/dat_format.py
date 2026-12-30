@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 STUDIO_DAT_MAGIC = b"STDT"
 STUDIO_DAT_VERSION = 1
 
-MAX_FILMS = 32
+MAX_FILMS = 48
 MAX_PALETTES = 16
 MAX_KODAK_FRAMES = 16
 MAX_CUSTOM_FRAMES = 16
@@ -282,6 +282,16 @@ def default_kodak_frames() -> List[Dict[str, Any]]:
     ]
 
 
+def default_stock_frames() -> List[Dict[str, Any]]:
+    """The 4 built-in Kodak Charmera GP+ stock frames (border_type=2, border_idx=0..3)."""
+    return [
+        {"index": 0, "name": "GP STRIP", "stock_name": "STRIP"},
+        {"index": 1, "name": "GP DESKTOP", "stock_name": "DESKTOP"},
+        {"index": 2, "name": "GP STICKERS", "stock_name": "STICKERS"},
+        {"index": 3, "name": "GP 1987", "stock_name": "1987"},
+    ]
+
+
 def hex_to_rgb(hx: str) -> tuple[int, int, int]:
     h = hx.lstrip("#")
     if len(h) == 3:
@@ -325,7 +335,8 @@ def pack_studio_dat(
             max(0, min(3, int(f.get("border_type", 0)))),
             max(0, min(15, int(f.get("border_idx", 0)))),
             int(f.get("flags", 0)) & 0xFF,
-            0, 0, 0,
+            max(0, min(MAX_PALETTES, int(f.get("pixel_idx", 0)))),
+            0, 0,
         )
 
     for p in palettes:

@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import platform
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -25,13 +26,20 @@ from studio.camera_detect import (
 )
 from studio.compiler import BuildConfig, compile_build, find_arm_tool
 from studio.fingerprint import fingerprint_firmware_bytes
-from studio.paths import data_root, is_frozen, web_dist_dir
+from studio.paths import (
+    builds_index_file,
+    data_root,
+    default_firmware_output_dir,
+    is_frozen,
+    web_dist_dir,
+)
 from studio.dat_format import (
     FRAME_STYLE_NAMES,
     STAMP_MODE_NAMES,
     default_film_looks,
     default_kodak_frames,
     default_pixel_palettes,
+    default_stock_frames,
 )
 from studio.emulator import InteractiveSession
 from studio.frames_codec import (
@@ -81,10 +89,48 @@ _BUILDS: Dict[str, Path] = {}
 _UPLOADED_ROMS: Dict[str, Path] = {}
 
 
+def _load_builds_index() -> Dict[str, str]:
+    idx = builds_index_file()
+    if not idx.is_file():
+        return {}
+    try:
+        data = json.loads(idx.read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _register_build_dir(build_id: str, out_dir: Path) -> None:
+    resolved = out_dir.resolve()
+    _BUILDS[build_id] = resolved
+    data = _load_builds_index()
+    data[build_id] = str(resolved)
+    idx = builds_index_file()
+    idx.parent.mkdir(parents=True, exist_ok=True)
+    idx.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _resolve_build_dir(build_id: str) -> Optional[Path]:
+    if build_id in _BUILDS and _BUILDS[build_id].is_dir():
+        return _BUILDS[build_id]
+    saved = _load_builds_index().get(build_id)
+    if saved:
+        p = Path(saved)
+        if p.is_dir():
+            _BUILDS[build_id] = p
+            return p
+    default_p = BUILDS_ROOT / build_id
+    if default_p.is_dir():
+        _BUILDS[build_id] = default_p
+        return default_p
+    return None
+
+
 class BuildRequest(BaseModel):
     profile_id: str
     build_all_1987: bool = False
     uploaded_rom_id: Optional[str] = None
+    output_dir: Optional[str] = None
     jpeg_quality: str = "high"
     uvc_webcam: bool = False
     features: Dict[str, bool] = Field(default_factory=lambda: {
@@ -102,6 +148,7 @@ class BuildRequest(BaseModel):
     palettes: Optional[List[Dict[str, Any]]] = None
     kodak_frames: Optional[List[Dict[str, Any]]] = None
     standalone_frames: Optional[List[Dict[str, Any]]] = None
+    stock_frames: Optional[List[int]] = None
     custom_theme: Optional[Dict[str, str]] = None
 
 
@@ -204,6 +251,7 @@ def _collect_dependencies() -> Dict[str, Any]:
         "all_ready": len(missing) == 0 and len(missing_stock) == 0,
         "setup_command": setup_command,
         "stock_dir": str(data_root() / "stock-firmware"),
+        "default_output_dir": str(default_firmware_output_dir()),
     }
 
 
@@ -227,6 +275,7 @@ def get_defaults() -> Dict[str, Any]:
         "films": default_film_looks(),
         "palettes": default_pixel_palettes(),
         "kodak_frames": default_kodak_frames(),
+        "stock_frames": default_stock_frames(),
         "frame_styles": FRAME_STYLE_NAMES,
         "stamp_modes": STAMP_MODE_NAMES,
         "themes": [
@@ -400,11 +449,22 @@ def api_build(req: BuildRequest) -> Dict[str, Any]:
             )
         staged_rom_path = str(p)
 
+    base_out = BUILDS_ROOT
+    if req.output_dir and req.output_dir.strip():
+        base_out = Path(req.output_dir.strip()).expanduser().resolve()
+        try:
+            base_out.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot create or write to output directory {base_out}: {exc}",
+            ) from exc
+
     targets = ["v006_sp140a", "v008_sp140a", "v012_ov9732"] if req.build_all_1987 else [req.profile_id]
     results = []
     for pid in targets:
         build_id = f"{pid}_{uuid.uuid4().hex[:8]}"
-        out_dir = BUILDS_ROOT / build_id
+        out_dir = base_out / build_id
         try:
             cfg = BuildConfig(
                 profile_id=pid,
@@ -418,10 +478,11 @@ def api_build(req: BuildRequest) -> Dict[str, Any]:
                 palettes=req.palettes,
                 kodak_frames=req.kodak_frames,
                 standalone_frames=req.standalone_frames,
+                stock_frames=req.stock_frames,
                 custom_theme=req.custom_theme,
             )
             manifest = compile_build(cfg)
-            _BUILDS[build_id] = out_dir
+            _register_build_dir(build_id, out_dir)
             results.append({"build_id": build_id, "manifest": manifest})
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Build failed for {pid}: {exc}") from exc
@@ -430,19 +491,87 @@ def api_build(req: BuildRequest) -> Dict[str, Any]:
 
 @app.get("/api/builds")
 def api_list_builds() -> Dict[str, Any]:
+    seen: Dict[str, Path] = {}
+    for bid, p_str in _load_builds_index().items():
+        p = Path(p_str)
+        if p.is_dir() and (p / "MANIFEST.json").is_file():
+            seen[bid] = p
+    if BUILDS_ROOT.is_dir():
+        for d in BUILDS_ROOT.iterdir():
+            if d.is_dir() and (d / "MANIFEST.json").is_file():
+                seen.setdefault(d.name, d)
     items = []
-    for d in sorted(BUILDS_ROOT.iterdir(), reverse=True):
-        mf = d / "MANIFEST.json"
-        if d.is_dir() and mf.is_file():
-            _BUILDS[d.name] = d
-            items.append({"build_id": d.name, "manifest": json.loads(mf.read_text(encoding="utf-8"))})
+    for bid, d in seen.items():
+        _BUILDS[bid] = d
+        mf = json.loads((d / "MANIFEST.json").read_text(encoding="utf-8"))
+        mf.setdefault("output_dir", str(d.resolve()))
+        items.append({"build_id": bid, "manifest": mf})
+    items.sort(key=lambda x: str(x["manifest"].get("built_at", "")), reverse=True)
     return {"builds": items[:25]}
+
+
+class PickFolderRequest(BaseModel):
+    initial_dir: Optional[str] = None
+
+
+@app.post("/api/system/pick-folder")
+def api_pick_folder(req: PickFolderRequest) -> Dict[str, Any]:
+    """Open native OS folder picker dialog (Finder on macOS, Explorer on Windows)."""
+    sys_name = platform.system()
+    init_dir = Path(req.initial_dir).expanduser() if req.initial_dir else default_firmware_output_dir()
+    try:
+        if sys_name == "Darwin":
+            loc = str(init_dir) if init_dir.is_dir() else str(Path.home())
+            escaped = loc.replace("\\", "\\\\").replace('"', '\\"')
+            script = (
+                f'POSIX path of (choose folder with prompt "Select folder to store compiled Charmera firmware" '
+                f'default location (POSIX file "{escaped}"))'
+            )
+            proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=120)
+            if proc.returncode != 0:
+                return {"cancelled": True, "path": None}
+            chosen = proc.stdout.strip().rstrip("/")
+            return {"cancelled": False, "path": chosen or "/"}
+        if sys_name == "Windows":
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms;"
+                "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+                "$d.Description = 'Select folder to store compiled Charmera firmware';"
+                "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"
+            )
+            proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=120)
+            chosen = proc.stdout.strip()
+            return {"cancelled": not bool(chosen), "path": chosen or None}
+        raise HTTPException(status_code=400, detail="Native folder picker is supported on macOS and Windows; type a path manually.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Folder picker failed: {exc}") from exc
+
+
+@app.post("/api/builds/{build_id}/reveal")
+def api_reveal_build(build_id: str) -> Dict[str, Any]:
+    """Launch Finder (macOS), Explorer (Windows), or xdg-open (Linux) to show compiled firmware."""
+    build_dir = _resolve_build_dir(build_id)
+    if not build_dir:
+        raise HTTPException(status_code=404, detail="Build folder not found")
+    sys_name = platform.system()
+    try:
+        if sys_name == "Darwin":
+            subprocess.Popen(["open", str(build_dir)])
+        elif sys_name == "Windows":
+            subprocess.Popen(["explorer", str(build_dir)])
+        else:
+            subprocess.Popen(["xdg-open", str(build_dir)])
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to open file manager: {exc}") from exc
+    return {"ok": True, "path": str(build_dir), "platform": sys_name.lower()}
 
 
 @app.post("/api/verify")
 def api_verify(req: VerifyRequest) -> Dict[str, Any]:
-    build_dir = _BUILDS.get(req.build_id) or (BUILDS_ROOT / req.build_id)
-    if not build_dir.is_dir():
+    build_dir = _resolve_build_dir(req.build_id)
+    if not build_dir:
         raise HTTPException(status_code=404, detail=f"Build {req.build_id} not found")
     try:
         return verify_build(build_dir, run_emulator=True, include_thumbnails=req.include_thumbnails)
@@ -454,7 +583,9 @@ def api_verify(req: VerifyRequest) -> Dict[str, Any]:
 def api_download(build_id: str, filename: str) -> FileResponse:
     if ".." in filename or "/" in filename or "\\" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
-    build_dir = _BUILDS.get(build_id) or (BUILDS_ROOT / build_id)
+    build_dir = _resolve_build_dir(build_id)
+    if not build_dir:
+        raise HTTPException(status_code=404, detail="Build not found")
     target = build_dir / filename
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Artifact not found")
@@ -587,8 +718,8 @@ async def api_pack_frm(
 
 @app.post("/api/emulator/start")
 def api_emu_start(req: EmuStartRequest) -> Dict[str, Any]:
-    build_dir = _BUILDS.get(req.build_id) or (BUILDS_ROOT / req.build_id)
-    if not build_dir.is_dir():
+    build_dir = _resolve_build_dir(req.build_id)
+    if not build_dir:
         raise HTTPException(status_code=404, detail="Build not found")
     manifest = json.loads((build_dir / "MANIFEST.json").read_text(encoding="utf-8"))
     pid = req.profile_id or manifest["profile_id"]

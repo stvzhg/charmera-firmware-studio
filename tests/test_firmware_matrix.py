@@ -102,24 +102,38 @@ def test_pipeline_mixed_filters_and_standalone_frames_in_emulator(tmp_path: Path
         films=[f_with_frame, f_no_frame],
         kodak_frames=all_frames,
         standalone_frames=standalone,
-        palettes=all_palettes[:3],
+        stock_frames=[0, 3],  # GP STRIP, GP 1987
+        palettes=all_palettes[:2],  # H1 TEAL-ORG, H2 MOSS-PLM
     )
     manifest = compile_build(cfg)
     entries = manifest["pipeline"]["compiled_entries"]
-    # Exact 2 + 3 = 5 entries (NOT 2 x 3 = 6)
-    assert len(entries) == 5
-    assert [e["name"] for e in entries] == ["GOLD 200", "TRI-X 400", "SLIDE 100", "PIXEL FILM", "PIXEL LCD"]
-    assert [e["kind"] for e in entries] == ["filter", "filter", "frame", "frame", "frame"]
+    # Exact 2 filters + 3 standalone frames + 2 stock GP+ frames + 2 pixel palettes = 9 modes (no combinations)
+    assert len(entries) == 9
+    assert [e["name"] for e in entries] == [
+        "GOLD 200", "TRI-X 400",
+        "SLIDE 100", "PIXEL FILM", "PIXEL LCD",
+        "GP STRIP", "GP 1987",
+        "H1 TEAL-ORG", "H2 MOSS-PLM",
+    ]
+    assert [e["kind"] for e in entries] == [
+        "filter", "filter",
+        "frame", "frame", "frame",
+        "stock_frame", "stock_frame",
+        "palette", "palette",
+    ]
     assert entries[0]["border_type"] == 1
     assert entries[1]["border_type"] == 0
     assert entries[2]["border_type"] == 1
+    assert entries[5]["border_type"] == 2
+    assert entries[7]["pixel_idx"] == 1
+    assert entries[8]["pixel_idx"] == 2
 
     report = verify_build(out_dir, run_emulator=True, capture_shots=4)
     for st in report["stages"]:
         assert st["passed"], f"Pipeline Stage {st['stage']} ({st['name']}) failed: {st['details']}"
     assert report["overall_passed"] is True
     s5 = report["stages"][4]
-    assert len(s5["extra"]["verified_entries"]) == 5
+    assert len(s5["extra"]["verified_entries"]) == 9
     assert s5["extra"]["feature_results"]["themes"] == "PASS"
     assert s5["extra"]["feature_results"]["menu_osd"] == "PASS"
     assert s5["extra"]["feature_results"]["ux_tweaks"] == "PASS"

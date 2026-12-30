@@ -11,6 +11,7 @@
      - **`v006_sp140a` (Old 1987 Wave 1, `SP140A`):** `LOADER @ 0x21618..0x216C4` (stamp `@ file 0x218C4`), JPEG quality `@ file 0xEA00/0xEA14/0xEA1C`, UVC offset `@ file 0x22124`, lower code `-0x18`/`-0x0C`, upper code `+0x374`, RAM vars **`-0xC0`** vs `v008`, `gain_normal = 32`.
      - **`v008_sp140a` (Old 1987 Wave 2, `SP140A`):** `LOADER @ 0x21624..0x216D0` (stamp `@ file 0x218D0`), JPEG quality `@ file 0xEA18/0xEA2C/0xEA34`, UVC offset `@ file 0x22130`, `gain_normal = 32`.
      - **`v012_ov9732` (New 1987, `OV9732`):** `LOADER @ 0x21624..0x216D0` (stamp `@ file 0x218D0`), JPEG quality `@ file 0xEA18/0xEA2C/0xEA34`, UVC offset `@ file 0x22130`, upper code `+0x37C..+0x428`, RAM vars **`-0x300`** vs `v008`, `gain_normal = 48` (`48/32` chroma scaling).
+     - **`gpcv2237_1987_template` (Future Expansion — 1987 `GPCV2237_CardCam`):** Template awaiting a 2 MiB SPI dump for 1987 units writing `Generalplus / GPCV2237_CardCam` EXIF (`1440×1080`, `Q≈98`, embedded thumbnail).
      - **`millennium_template` (Future Millennium / Millennium II):** Automated masked-instruction anchor matcher + PC-relative literal-pool delta voter + `GP+` asset extractor (`studio/profiles/profiler.py`) so dropping a future 2 MiB SPI dump produces a ready-to-verify profile in one step.
 2. **Clean MIT Licensing:**
    - Strictly **MIT** (drawing architectural concepts from `0BSD`/`MIT` upstream repos). Zero code copied from `MITNC-1.0` (`charmera-more-pixel-filters`). Ordered 4×4/8×8 Bayer + RGB555 redmean LUT pixelizer is implemented clean-room in freestanding C11.
@@ -50,7 +51,7 @@ charmera-firmware-studio/
 │   ├── photo_id.py                  # Strict PICT*.JPG / AVI header template analyzer
 │   ├── camera_detect.py             # USB, SD card, multi-photo & SENSOR.TXT I²C detector
 │   ├── fingerprint.py               # Multi-region SHA/SUM32 & sensor-table firmware verifier
-│   ├── server.py                    # FastAPI REST API (incl. /api/doctor & pipeline build) + static GUI server
+│   ├── server.py                    # FastAPI REST API (incl. /api/doctor, pipeline build & reveal/pick-folder) + static GUI server
 │   └── cli.py                       # CLI commands (serve, build, verify, detect, fingerprint, profile-dump, identify)
 ├── web/                             # React + TypeScript + Vite Studio GUI (9 tabs incl. Studio Doctor)
 └── tests/                           # Automated pytest suite across v006, v008_test & v012

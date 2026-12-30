@@ -55,7 +55,7 @@ ZIGZAG = (
     58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 )
 
-CAMERA_ORIGINAL_KINDS = ("stock_sp140a_exif", "stock_ov9732_bare", "mod_v012_exif")
+CAMERA_ORIGINAL_KINDS = ("stock_sp140a_exif", "stock_ov9732_bare", "mod_v012_exif", "stock_gpcv2237_exif")
 
 
 def _parse_exif_strings(app1_payload: bytes) -> Dict[str, str]:
@@ -336,6 +336,29 @@ def identify_photo_bytes(data: bytes) -> Dict[str, Any]:
             "At least one SP140A unit (charmera-ex#1) shipped without EXIF too.",
             "v006/v008 also use the bare 0x270 template for video frames and thumbnails.",
             "If live view freezes after flashing v012, confirm hardware via SENSOR.TXT I²C probe.",
+        ]
+    elif (
+        marker_tuple == EXIF_MOD_MARKERS
+        and has_gp_encoder
+        and make == "Generalplus"
+        and model.upper().startswith("GPCV")
+    ):
+        kind = "stock_gpcv2237_exif"
+        family = "GPCV2237"
+        is_camera_original = True
+        is_stock = True
+        sensor = f"UNKNOWN (Generalplus {model})"
+        cam_family = f"1987 {model} (Future Expansion — Awaiting Dump)"
+        recommended = ["gpcv2237_1987_template", "millennium_template"]
+        confidence = "high"
+        note = (
+            f"Genuine untouched Generalplus camera original matched (Make: {make}, Model: {model}, "
+            f"{width}×{height}, Q≈{meta['estimated_quality']}, GPEncoder, embedded EXIF thumbnail). "
+            "This header differs from 1987 v006/v008_test (CBB3 0x590) and v012 (bare 0x270)."
+        )
+        caveats = [
+            "None of the 1987 stock ROMs (v006, v008_test, v012) write 'GPCV2237_CardCam' EXIF.",
+            "Do NOT flash 1987 firmware onto this camera without first dumping SPI flash and profiling it in Millennium Profiler.",
         ]
     elif meta["has_app1_exif"] and has_gp_encoder and (has_kodak_exif or has_gp_exif) and not software:
         kind = "exif_fix_copy"

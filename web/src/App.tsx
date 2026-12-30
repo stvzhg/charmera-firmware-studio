@@ -17,6 +17,7 @@ import type {
   PixelPalette,
   ProfileSummary,
   StagedBaseRom,
+  StockFrameDef,
   UploadedPreviewAsset,
 } from "./types";
 
@@ -48,6 +49,7 @@ export default function App() {
   const [films, setFilms] = useState<FilmLook[]>([]);
   const [palettes, setPalettes] = useState<PixelPalette[]>([]);
   const [kodakFrames, setKodakFrames] = useState<KodakFrameCfg[]>([]);
+  const [stockFrames, setStockFrames] = useState<StockFrameDef[]>([]);
   const [themes, setThemes] = useState<string[]>([]);
   const [loadErr, setLoadErr] = useState<string>("");
   const [uiScale, setUiScale] = useState<number>(1);
@@ -218,6 +220,7 @@ export default function App() {
         setFilms(d.films);
         setPalettes(d.palettes);
         setKodakFrames(d.kodak_frames);
+        setStockFrames(d.stock_frames || []);
         setThemes(d.themes);
         setProfiles(p);
         setBuilds(b);
@@ -284,10 +287,13 @@ export default function App() {
             setStagedRom={setStagedRom}
             ensureStockRom={ensureStockRom}
             onProfilesChanged={() => void reloadProfiles()}
+            defaultOutputDir={doctorReport?.default_output_dir || ""}
+            platform={doctorReport?.platform || "darwin"}
             builds={builds}
             films={films}
             palettes={palettes}
             kodakFrames={kodakFrames}
+            stockFrames={stockFrames}
             themes={themes}
             onBuildsCreated={handleBuildsCreated}
             onGoDetect={() => setTab("detect")}
