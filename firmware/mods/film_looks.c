@@ -61,6 +61,7 @@ const StudioFilmLook *film_get(int idx)
 
 int film_current_mode(void) { return cur_mode; }
 const char *film_current_name(void) { return film_get(cur_mode)->name; }
+__attribute__((used)) const char *film_name_at(int idx) { return film_get(idx)->name; }
 
 static void apply_gamma(const StudioFilmLook *f)
 {
@@ -240,9 +241,9 @@ void film_apply(void)
     ok &= patch32(FW_PREVIEW_FRAME_GATE, 0xE2400004u,
                   encode_bl(FW_PREVIEW_FRAME_GATE, (u32)film_preview_dispatch));
 
-    /* Expand mode wrap/limit bounds for custom looks */
-    if (film_count() > 12) {
-        u32 lim = (u32)clampi(film_count() - 1, 11, 23);
+    /* Adjust mode wrap/limit bounds to match exact compiled entry count */
+    if (film_count() > 0 && film_count() != 12) {
+        u32 lim = (u32)clampi(film_count() - 1, 0, MAX_STUDIO_FILMS - 1);
         if (RAM32(FW_MODE_WRAP_DOWN) == 0x03A0000Bu && RAM32(FW_MODE_LIMIT_UP) == 0xE350000Bu) {
             patch32(FW_MODE_WRAP_DOWN, 0x03A0000Bu, 0x03A00000u | lim);
             patch32(FW_MODE_LIMIT_UP,  0xE350000Bu, 0xE3500000u | lim);

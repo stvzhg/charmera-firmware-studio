@@ -25,6 +25,9 @@ from typing import Any, Dict, List, Optional
 
 from studio import __version__
 from studio.dat_format import (
+    MAX_FILMS,
+    MAX_KODAK_FRAMES,
+    MAX_PALETTES,
     STAMP_RANDOM_ROLL36,
     default_film_looks,
     default_kodak_frames,
@@ -98,6 +101,7 @@ class BuildConfig:
     films: Optional[List[Dict[str, Any]]] = None
     palettes: Optional[List[Dict[str, Any]]] = None
     kodak_frames: Optional[List[Dict[str, Any]]] = None
+    standalone_frames: Optional[List[Dict[str, Any]]] = None
     custom_frames: Optional[List[Dict[str, Any]]] = None
     custom_frame_blobs: Dict[str, bytes] = field(default_factory=dict)  # filename -> .FRM bytes
     custom_theme: Optional[Dict[str, str]] = None
@@ -181,6 +185,170 @@ def _build_ini_text(cfg: BuildConfig, profile: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _resolve_pipeline(cfg: BuildConfig) -> Dict[str, Any]:
+    """Pipeline resolver:
+    Stage 1: Core firmware features (excluding filter/frame addons).
+    Stage 2: Append all selected filter entries (with or without frame) and standalone
+             frame entries (without filter) into STUDIO.DAT without combinatorial expansion.
+    """
+    raw_feats = dict(cfg.features or {})
+    core_features = {
+        "menu_osd": bool(raw_feats.get("menu_osd", True)),
+        "themes": bool(raw_feats.get("themes", True)),
+        "ux_tweaks": bool(raw_feats.get("ux_tweaks", True)),
+        "pixel_fx": bool(raw_feats.get("pixel_fx", True)),
+        "custom_frames": bool(raw_feats.get("custom_frames", True)),
+        "restore": bool(raw_feats.get("restore", True)),
+    }
+
+    film_flag = bool(raw_feats.get("film_looks", True))
+    kodak_flag = bool(raw_feats.get("kodak_frames", True))
+
+    # Source catalogs for Stage 2 addons
+    if cfg.films is not None:
+        selected_films = [dict(f) for f in cfg.films]
+    else:
+        selected_films = default_film_looks() if film_flag else []
+
+    source_kframes = [dict(k) for k in (cfg.kodak_frames if cfg.kodak_frames is not None else default_kodak_frames())]
+    selected_standalone = [dict(k) for k in cfg.standalone_frames] if cfg.standalone_frames is not None else []
+
+    # Build packed Kodak/Pixel frame table:
+    # Include frames referenced by selected filters + all selected standalone frames (plus catalog if kodak_flag & no explicit subset)
+    packed_kframes: List[Dict[str, Any]] = []
+    kframe_key_to_idx: Dict[tuple[str, int, str], int] = {}
+
+    def _register_kframe(kf: Dict[str, Any]) -> int:
+        key = (str(kf.get("name", ""))[:11], int(kf.get("style", 0)), str(kf.get("emulsion", ""))[:19])
+        if key in kframe_key_to_idx:
+            return kframe_key_to_idx[key]
+        if len(packed_kframes) >= MAX_KODAK_FRAMES:
+            raise ValueError(f"Selected Kodak/Pixel frames exceed STUDIO.DAT limit ({MAX_KODAK_FRAMES})")
+        idx = len(packed_kframes)
+        packed_kframes.append(dict(kf))
+        kframe_key_to_idx[key] = idx
+        return idx
+
+    # Preserve full source_kframes when caller didn't specify standalone_frames and kodak_flag is True
+    if cfg.standalone_frames is None and kodak_flag:
+        for kf in source_kframes[:MAX_KODAK_FRAMES]:
+            _register_kframe(kf)
+
+    # Stage 2A: Append selected filter entries (each configured with or without frame)
+    compiled_films: List[Dict[str, Any]] = []
+    compiled_entries_meta: List[Dict[str, Any]] = []
+
+    for f in selected_films:
+        entry = dict(f)
+        btype = int(entry.get("border_type", 0))
+        bidx = int(entry.get("border_idx", 0))
+        frame_name = ""
+        if btype == 1:
+            if 0 <= bidx < len(source_kframes):
+                mapped = _register_kframe(source_kframes[bidx])
+                entry["border_idx"] = mapped
+                frame_name = str(packed_kframes[mapped].get("name", ""))[:11]
+            elif len(packed_kframes) > 0:
+                entry["border_idx"] = bidx % len(packed_kframes)
+                frame_name = str(packed_kframes[entry["border_idx"]].get("name", ""))[:11]
+            else:
+                entry["border_type"] = 0
+                entry["border_idx"] = 0
+                btype = 0
+        compiled_films.append(entry)
+        compiled_entries_meta.append({
+            "index": len(compiled_films) - 1,
+            "name": str(entry.get("name", "CUSTOM"))[:11],
+            "kind": "filter",
+            "u_off": int(entry.get("u_off", 0)),
+            "v_off": int(entry.get("v_off", 0)),
+            "u_gain": int(entry.get("u_gain", 32)),
+            "v_gain": int(entry.get("v_gain", 32)),
+            "border_type": btype,
+            "border_idx": int(entry.get("border_idx", 0)),
+            "frame_name": frame_name,
+        })
+
+    # Stage 2B: Append selected standalone frame entries (frame without color filter)
+    for kf in selected_standalone:
+        mapped = _register_kframe(kf)
+        fname = str(kf.get("name", "FRAME"))[:11]
+        frame_entry = {
+            "name": fname,
+            "u_off": 0,
+            "v_off": 0,
+            "u_gain": 32,
+            "v_gain": 32,
+            "contrast": 0,
+            "fade": 0,
+            "ev_step": 6,
+            "wb": 0,
+            "sharpness": 0,
+            "grain": 0,
+            "border_type": 1,
+            "border_idx": mapped,
+            "flags": 0,
+        }
+        compiled_films.append(frame_entry)
+        compiled_entries_meta.append({
+            "index": len(compiled_films) - 1,
+            "name": fname,
+            "kind": "frame",
+            "u_off": 0,
+            "v_off": 0,
+            "u_gain": 32,
+            "v_gain": 32,
+            "border_type": 1,
+            "border_idx": mapped,
+            "frame_name": fname,
+        })
+
+    if len(compiled_films) > MAX_FILMS:
+        raise ValueError(
+            f"Total selected filter + standalone frame entries ({len(compiled_films)}) "
+            f"exceeds STUDIO.DAT limit ({MAX_FILMS})."
+        )
+
+    # Pixel palettes (only when pixel_fx core feature is enabled)
+    if core_features["pixel_fx"]:
+        packed_palettes = [dict(p) for p in (cfg.palettes if cfg.palettes is not None else default_pixel_palettes())][:MAX_PALETTES]
+    else:
+        packed_palettes = []
+
+    effective_features = {
+        **core_features,
+        "film_looks": film_flag or len(compiled_films) > 0,
+        "kodak_frames": (kodak_flag and len(packed_kframes) > 0) or len(selected_standalone) > 0 or any(e["border_type"] == 1 for e in compiled_entries_meta),
+    }
+
+    return {
+        "core_features": core_features,
+        "effective_features": effective_features,
+        "compiled_films": compiled_films,
+        "packed_kframes": packed_kframes,
+        "packed_palettes": packed_palettes,
+        "compiled_entries_meta": compiled_entries_meta,
+        "compiled_kframes_meta": [
+            {
+                "index": i,
+                "name": str(k.get("name", ""))[:11],
+                "style": int(k.get("style", 0)),
+                "stamp_mode": int(k.get("stamp_mode", STAMP_RANDOM_ROLL36)),
+            }
+            for i, k in enumerate(packed_kframes)
+        ],
+        "compiled_palettes_meta": [
+            {
+                "index": i,
+                "name": str(p.get("name", ""))[:11],
+                "block_scale": int(p.get("block_scale", 2)),
+                "bayer_size": int(p.get("bayer_size", 8)),
+            }
+            for i, p in enumerate(packed_palettes)
+        ],
+    }
+
+
 def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
     """Compile loader firmware, HACK.BIN payload, STUDIO.DAT, and SD card bundle."""
     profile = get_profile(cfg.profile_id)
@@ -241,6 +409,10 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     frames_out = out_dir / "FRAMES"
 
+    # Resolve 2-stage pipeline: Stage 1 (core features) -> Stage 2 (append filter & frame addons)
+    pipe = _resolve_pipeline(cfg)
+    eff_feats = pipe["effective_features"]
+
     # Build loader-patched firmware image (leaving stock_raw pristine for restore file)
     patched_full = bytearray(stock_full)
 
@@ -287,17 +459,17 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
             raise RuntimeError(f"loader.S compiled to {len(loader_bytes)} B, exceeds slot ({loader_room} B)")
         patched_full[loader_file_off:loader_file_off + loader_room] = loader_bytes + b"\x00" * (loader_room - len(loader_bytes))
 
-        # 4. Compile HACK.BIN payload with feature flags
+        # 4. Compile HACK.BIN payload with feature flags (Stage 1 core + Stage 2 addon engines)
         (tmp_p / "fw_addrs.h").write_text(emit_fw_addrs_header(profile), encoding="utf-8")
         feat_flags = [
-            f"-DFEAT_FILM_LOOKS={1 if cfg.features.get('film_looks', True) else 0}",
-            f"-DFEAT_PIXEL_FX={1 if cfg.features.get('pixel_fx', True) else 0}",
-            f"-DFEAT_KODAK_FRAMES={1 if cfg.features.get('kodak_frames', True) else 0}",
-            f"-DFEAT_CUSTOM_FRAMES={1 if cfg.features.get('custom_frames', True) else 0}",
-            f"-DFEAT_MENU_OSD={1 if cfg.features.get('menu_osd', True) else 0}",
-            f"-DFEAT_THEMES={1 if cfg.features.get('themes', True) else 0}",
-            f"-DFEAT_UX_TWEAKS={1 if cfg.features.get('ux_tweaks', True) else 0}",
-            f"-DFEAT_RESTORE={1 if cfg.features.get('restore', True) else 0}",
+            f"-DFEAT_FILM_LOOKS={1 if eff_feats['film_looks'] else 0}",
+            f"-DFEAT_PIXEL_FX={1 if eff_feats['pixel_fx'] else 0}",
+            f"-DFEAT_KODAK_FRAMES={1 if eff_feats['kodak_frames'] else 0}",
+            f"-DFEAT_CUSTOM_FRAMES={1 if eff_feats['custom_frames'] else 0}",
+            f"-DFEAT_MENU_OSD={1 if eff_feats['menu_osd'] else 0}",
+            f"-DFEAT_THEMES={1 if eff_feats['themes'] else 0}",
+            f"-DFEAT_UX_TWEAKS={1 if eff_feats['ux_tweaks'] else 0}",
+            f"-DFEAT_RESTORE={1 if eff_feats['restore'] else 0}",
             f'-DSTUDIO_VERSION="{__version__}"',
         ]
         cflags = [
@@ -309,12 +481,23 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
         ]
         mod_sources = sorted(str(p) for p in MODS_DIR.glob("*.c"))
         export_syms: List[str] = []
-        if cfg.features.get("menu_osd", True):
+        if eff_feats["film_looks"]:
+            export_syms.extend(["film_count", "film_name_at", "film_select_mode", "film_current_mode", "film_current_name"])
+        if eff_feats["menu_osd"]:
             export_syms.append("menu_osd_is_open")
-        if cfg.features.get("kodak_frames", True):
-            export_syms.extend(["kodak_last_number", "kodak_last_batch", "kodak_last_label", "kodak_seed_set"])
-        if cfg.features.get("pixel_fx", True):
-            export_syms.append("pixel_set_mode")
+        if eff_feats["kodak_frames"]:
+            export_syms.extend([
+                "kodak_frame_count", "kodak_frame_name", "kodak_frame_index", "kodak_frame_set_index",
+                "kodak_stamp_set_mode", "kodak_last_number", "kodak_last_batch", "kodak_last_label", "kodak_seed_set",
+            ])
+        if eff_feats["pixel_fx"]:
+            export_syms.extend(["pixel_count", "pixel_mode", "pixel_set_mode", "pixel_name"])
+        if eff_feats["themes"]:
+            export_syms.extend(["themes_get", "themes_set", "themes_name"])
+        if eff_feats["ux_tweaks"]:
+            export_syms.extend(["ux_keys_receive", "ux_burst_get"])
+        if eff_feats["custom_frames"]:
+            export_syms.extend(["stock_frame_name", "sd_frame_count"])
         undef_flags = [f"-Wl,-u,{s}" for s in export_syms]
         p_elf = tmp_p / "payload.elf"
         hack_bin = out_dir / "HACK.BIN"
@@ -349,11 +532,11 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
     (out_dir / restore_name).write_bytes(restore_bytes)
     (out_dir / "loader_full_2mb.internal.bin").write_bytes(bytes(patched_full))
 
-    # 6. Pack STUDIO.DAT, STUDIO.INI, and custom FRAMES/*.FRM
+    # 6. Pack STUDIO.DAT (Stage 2 appended filters, frames & palettes), STUDIO.INI, and custom FRAMES/*.FRM
     studio_dat = pack_studio_dat(
-        films=cfg.films if cfg.films is not None else default_film_looks(),
-        palettes=cfg.palettes if cfg.palettes is not None else default_pixel_palettes(),
-        kodak_frames=cfg.kodak_frames if cfg.kodak_frames is not None else default_kodak_frames(),
+        films=pipe["compiled_films"],
+        palettes=pipe["packed_palettes"],
+        kodak_frames=pipe["packed_kframes"],
         custom_frames=cfg.custom_frames,
         custom_theme=cfg.custom_theme,
         default_stamp_mode=int(cfg.ini_settings.get("stamp_mode", STAMP_RANDOM_ROLL36)),
@@ -407,7 +590,13 @@ def compile_build(cfg: BuildConfig) -> Dict[str, Any]:
         "payload_rotl_sum": f"0x{rotl_sum:08X}",
         "jpeg_quality": cfg.jpeg_quality,
         "uvc_webcam": uvc_applied,
-        "features": cfg.features,
+        "features": eff_feats,
+        "pipeline": {
+            "core_features": pipe["core_features"],
+            "compiled_entries": pipe["compiled_entries_meta"],
+            "compiled_kodak_frames": pipe["compiled_kframes_meta"],
+            "compiled_palettes": pipe["compiled_palettes_meta"],
+        },
         "base_firmware_fingerprint": {
             "filename": stock_path.name,
             "status": base_fp["status"],

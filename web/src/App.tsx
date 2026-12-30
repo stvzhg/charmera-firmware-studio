@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { fetchBuilds, fetchDefaults, fetchProfiles, uploadProfileStockRom } from "./api";
+import { fetchBuilds, fetchDefaults, fetchDoctor, fetchProfiles, uploadProfileStockRom } from "./api";
 import BuilderPage from "./pages/BuilderPage";
 import DetectPage from "./pages/DetectPage";
+import DoctorPage from "./pages/DoctorPage";
 import EmulatorPage from "./pages/EmulatorPage";
 import FilterLabPage from "./pages/FilterLabPage";
 import FrameStudioPage from "./pages/FrameStudioPage";
@@ -11,6 +12,7 @@ import VerifyPage from "./pages/VerifyPage";
 import type {
   BuildRecord,
   FilmLook,
+  HealthReport,
   KodakFrameCfg,
   PixelPalette,
   ProfileSummary,
@@ -18,7 +20,7 @@ import type {
   UploadedPreviewAsset,
 } from "./types";
 
-type TabId = "builder" | "detect" | "preview" | "filters" | "frames" | "emulator" | "verify" | "millennium";
+type TabId = "builder" | "detect" | "preview" | "filters" | "frames" | "emulator" | "verify" | "millennium" | "doctor";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "builder", label: "Builder" },
@@ -29,6 +31,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "emulator", label: "Emulator" },
   { id: "verify", label: "Verify Suite" },
   { id: "millennium", label: "Millennium Profiler" },
+  { id: "doctor", label: "Studio Doctor" },
 ];
 
 export default function App() {
@@ -133,7 +136,83 @@ export default function App() {
 
   const promptProfile = romPromptPid ? profiles.find((p) => p.id === romPromptPid) : null;
 
+  // Charmera Studio Doctor startup prompt (persisted "do not show next time")
+  const DOCTOR_HIDE_KEY = "charmera_hide_doctor_prompt";
+  const [doctorReport, setDoctorReport] = useState<HealthReport | null>(null);
+  const [doctorPromptOpen, setDoctorPromptOpen] = useState(false);
+  const [doctorDontShow, setDoctorDontShow] = useState<boolean>(() =>
+    typeof window !== "undefined" && window.localStorage.getItem(DOCTOR_HIDE_KEY) === "1"
+  );
+  const [doctorChecking, setDoctorChecking] = useState(false);
+  const [doctorCopied, setDoctorCopied] = useState(false);
+  const [doctorBusyPid, setDoctorBusyPid] = useState<string | null>(null);
+  const [doctorErr, setDoctorErr] = useState("");
+
+  const refreshDoctor = useCallback(async (respectHidePref: boolean) => {
+    setDoctorChecking(true);
+    try {
+      const h = await fetchDoctor();
+      setDoctorReport(h);
+      const hidden =
+        respectHidePref &&
+        typeof window !== "undefined" &&
+        window.localStorage.getItem(DOCTOR_HIDE_KEY) === "1";
+      if (!h.all_ready && !hidden) {
+        setDoctorPromptOpen(true);
+      } else if (h.all_ready) {
+        setDoctorPromptOpen(false);
+      }
+    } catch {
+      // Ignore transient doctor errors; loadErr already surfaces API connectivity issues
+    } finally {
+      setDoctorChecking(false);
+    }
+  }, []);
+
+  const setHideDoctorPref = (hide: boolean) => {
+    setDoctorDontShow(hide);
+    if (typeof window !== "undefined") {
+      if (hide) window.localStorage.setItem(DOCTOR_HIDE_KEY, "1");
+      else window.localStorage.removeItem(DOCTOR_HIDE_KEY);
+    }
+  };
+
+  const dismissDoctorPrompt = () => {
+    setHideDoctorPref(doctorDontShow);
+    setDoctorPromptOpen(false);
+    setDoctorCopied(false);
+    setDoctorErr("");
+  };
+
+  const handleDoctorRomSelect = async (profileId: string, file?: File) => {
+    if (!file) return;
+    setDoctorBusyPid(profileId);
+    setDoctorErr("");
+    try {
+      await uploadProfileStockRom(profileId, file);
+      await reloadProfiles();
+      await refreshDoctor(false);
+    } catch (e) {
+      setDoctorErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDoctorBusyPid(null);
+    }
+  };
+
+  const copySetupCommand = async () => {
+    const cmd = doctorReport?.setup_command;
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setDoctorCopied(true);
+      setTimeout(() => setDoctorCopied(false), 1800);
+    } catch {
+      setDoctorCopied(false);
+    }
+  };
+
   useEffect(() => {
+    void refreshDoctor(true);
     Promise.all([fetchDefaults(), fetchProfiles(), fetchBuilds()])
       .then(([d, p, b]) => {
         setFilms(d.films);
@@ -169,15 +248,26 @@ export default function App() {
           </div>
         </div>
         <nav className="tabs" aria-label="Studio navigation">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              className={`tab-btn ${tab === t.id ? "active" : ""}`}
-              onClick={() => setTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
+          {TABS.map((t) => {
+            const doctorIssues =
+              t.id === "doctor" && doctorReport && !doctorReport.all_ready
+                ? doctorReport.missing_dependencies.length + doctorReport.missing_stock_profiles.length
+                : 0;
+            return (
+              <button
+                key={t.id}
+                className={`tab-btn ${tab === t.id ? "active" : ""}`}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+                {doctorIssues > 0 && (
+                  <span className="badge warn" style={{ marginLeft: 6, padding: "1px 6px", fontSize: 10 }}>
+                    {doctorIssues}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
       </header>
 
@@ -297,12 +387,177 @@ export default function App() {
             profiles={profiles}
             onProfileImported={async () => {
               await reloadProfiles();
+              await refreshDoctor(false);
+            }}
+          />
+        )}
+        {tab === "doctor" && (
+          <DoctorPage
+            report={doctorReport}
+            checking={doctorChecking}
+            hideOnStartup={doctorDontShow}
+            onToggleHideOnStartup={setHideDoctorPref}
+            onRecheck={() => refreshDoctor(false)}
+            onStockUploaded={async () => {
+              await reloadProfiles();
+              await refreshDoctor(false);
             }}
           />
         )}
       </main>
       </div>
       </div>
+
+      {doctorPromptOpen && doctorReport && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="doctor-prompt-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.72)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 20,
+            zIndex: 1050,
+          }}
+        >
+          <div className="card" style={{ maxWidth: 620, width: "100%", maxHeight: "90vh", overflowY: "auto", marginBottom: 0 }}>
+            <h2 id="doctor-prompt-title">
+              <span>Charmera Studio Doctor</span>
+              <span className="badge warn">
+                {doctorReport.missing_dependencies.length + doctorReport.missing_stock_profiles.length} missing
+              </span>
+            </h2>
+            <p style={{ fontSize: 13, color: "var(--muted)", marginTop: 0 }}>
+              Some required build tools or stock firmware ROMs were not detected. You can select
+              stock <code>.bin</code> files per version below or view this anytime in the{" "}
+              <strong>Studio Doctor</strong> tab.
+            </p>
+            {doctorErr && <div className="alert err">{doctorErr}</div>}
+
+            <h3 style={{ marginTop: 8, marginBottom: 6 }}>Toolchain Dependencies</h3>
+            <div style={{ display: "grid", gap: 6, marginBottom: 10 }}>
+              {doctorReport.dependencies.map((d) => (
+                <div
+                  key={d.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "7px 10px",
+                    borderRadius: 8,
+                    background: "var(--panel-2)",
+                    border: "1px solid var(--border)",
+                    fontSize: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, color: "var(--text)" }}>{d.name}</div>
+                    <div style={{ color: "var(--muted)" }}>{d.required_for}</div>
+                  </div>
+                  <span className={`badge ${d.present ? "ok" : "warn"}`}>
+                    {d.present ? "Installed" : "Missing"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {doctorReport.setup_command && (
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>
+                  Run this command in your terminal to install missing toolchain dependencies:
+                </div>
+                <div className="mono-box" style={{ maxHeight: 90, userSelect: "all" }}>
+                  {doctorReport.setup_command}
+                </div>
+              </div>
+            )}
+
+            <h3 style={{ marginTop: 10, marginBottom: 6 }}>Stock Firmware ROMs (Per Version)</h3>
+            <div style={{ display: "grid", gap: 6, marginBottom: 12 }}>
+              {doctorReport.stock_firmware.map((s) => (
+                <div
+                  key={s.profile_id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "7px 10px",
+                    borderRadius: 8,
+                    background: "var(--panel-2)",
+                    border: "1px solid var(--border)",
+                    fontSize: 12,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, color: "var(--text)" }}>
+                      {s.display_name} <span className="badge">{s.sensor}</span>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className={`badge ${s.present ? "ok" : "warn"}`}>
+                      {s.present ? "Ready" : "Missing"}
+                    </span>
+                    <label className={`btn ${s.present ? "" : "primary"}`} style={{ padding: "4px 9px", fontSize: 11 }}>
+                      {doctorBusyPid === s.profile_id
+                        ? "Verifying..."
+                        : s.present
+                          ? "Replace .bin"
+                          : "Select .bin"}
+                      <input
+                        type="file"
+                        accept=".bin"
+                        style={{ display: "none" }}
+                        disabled={doctorBusyPid !== null}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleDoctorRomSelect(s.profile_id, f);
+                          e.currentTarget.value = "";
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <label
+              className="toggle-item"
+              style={{ marginBottom: 14, fontSize: 12, padding: "7px 10px" }}
+            >
+              <input
+                type="checkbox"
+                checked={doctorDontShow}
+                onChange={(e) => setDoctorDontShow(e.target.checked)}
+              />
+              <span>Do not show next time</span>
+            </label>
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={doctorChecking}
+                onClick={() => void refreshDoctor(false)}
+              >
+                {doctorChecking ? "Checking..." : "Recheck"}
+              </button>
+              {doctorReport.setup_command && (
+                <button type="button" className="btn" onClick={() => void copySetupCommand()}>
+                  {doctorCopied ? "Copied!" : "Copy Command"}
+                </button>
+              )}
+              <button type="button" className="btn primary" onClick={dismissDoctorPrompt}>
+                Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {promptProfile && (
         <div

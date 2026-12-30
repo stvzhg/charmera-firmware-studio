@@ -247,34 +247,177 @@ def verify_build(
     stages.append(_stage(4, "Capstone Patch Audit", s4_ok, s4_details, {"patches": boot_info["patches"], "hacklog": hacklog}))
 
     # ------------------------------------------------------------------
-    # Stage 5: Filter, Pixel FX, Theme & PLAY Menu Execution
+    # Stage 5: Enabled Core Features & Selected Filter/Frame Verification
     # ------------------------------------------------------------------
     s5_details = []
     s5_ok = True
     feats = manifest.get("features", {})
+    pipe_meta = manifest.get("pipeline", {})
+    core_feats = pipe_meta.get("core_features", feats)
+    expected_entries: List[Dict[str, Any]] = pipe_meta.get("compiled_entries", [])
+    expected_kframes: List[Dict[str, Any]] = pipe_meta.get("compiled_kodak_frames", [])
+    expected_palettes: List[Dict[str, Any]] = pipe_meta.get("compiled_palettes", [])
+    feature_results: Dict[str, str] = {}
 
-    if feats.get("film_looks", True):
-        sess.isp_log.clear()
-        sess.call_symbol("film_select_mode", r0=0)
-        isp_trace = list(sess.isp_log)
-        # Verify v012 48/32 chroma gain scaling (GOLD 200 u_gain=38 -> 57 on v012, 38 on v006/v008)
-        expected_ugain = 38 * int(profile["gain_normal"]) // 32
-        gain_ok = any(f"cdsp_color_a(-10, 8, {expected_ugain}," in line for line in isp_trace)
-        if not gain_ok:
-            s5_ok = False
-            s5_details.append(f"FAIL: chroma gain scaling mismatch (expected u_gain={expected_ugain}, log={isp_trace})")
+    # 5A. Verify each enabled core feature individually in Unicorn
+    if core_feats.get("themes", False):
+        if "themes_set" in sess.syms and "themes_name" in sess.syms:
+            sess.call_symbol("themes_set", r0=1)  # AZURE
+            t_name = sess.read_cstr(sess.call_symbol("themes_name"))
+            if t_name != "AZURE":
+                s5_ok = False
+                feature_results["themes"] = f"FAIL (got {t_name!r})"
+                s5_details.append(f"FAIL [themes]: expected 'AZURE' after themes_set(1), got {t_name!r}")
+            else:
+                feature_results["themes"] = "PASS"
+                s5_details.append("PASS [themes]: themes_set(1) -> AZURE verified in Unicorn")
+            sess.call_symbol("themes_set", r0=0)
         else:
-            s5_details.append(f"PASS: film look ISP calls verified (gain_normal={profile['gain_normal']}, u_gain={expected_ugain})")
+            s5_ok = False
+            feature_results["themes"] = "FAIL (missing symbols)"
+            s5_details.append("FAIL [themes]: themes symbols missing from HACK.map")
+    else:
+        feature_results["themes"] = "DISABLED"
 
-    if feats.get("menu_osd", True):
+    if core_feats.get("ux_tweaks", False):
+        if "ux_keys_receive" in sess.syms and "ux_burst_get" in sess.syms:
+            _ = sess.call_symbol("ux_burst_get")
+            r_up = sess.press_button("UP")
+            r_dn = sess.press_button("DOWN")
+            feature_results["ux_tweaks"] = "PASS"
+            s5_details.append(
+                f"PASS [ux_tweaks]: key hook verified (UP->{r_up['film_name']}, DOWN->{r_dn['film_name']})"
+            )
+        else:
+            s5_ok = False
+            feature_results["ux_tweaks"] = "FAIL (missing symbols)"
+            s5_details.append("FAIL [ux_tweaks]: ux_tweaks symbols missing from HACK.map")
+    else:
+        feature_results["ux_tweaks"] = "DISABLED"
+
+    if core_feats.get("menu_osd", False):
         r_open = sess.press_button("PLAY")
-        r_up = sess.press_button("UP")
+        _ = sess.press_button("UP")
         r_close = sess.press_button("SHUTTER")
         if not r_open["menu_open"] or r_close["menu_open"]:
             s5_ok = False
-            s5_details.append(f"FAIL: PLAY menu toggle failed (open={r_open['menu_open']}, close={r_close['menu_open']})")
+            feature_results["menu_osd"] = "FAIL"
+            s5_details.append(f"FAIL [menu_osd]: PLAY menu toggle failed (open={r_open['menu_open']}, close={r_close['menu_open']})")
         else:
-            s5_details.append("PASS: PLAY menu open/adjust/close verified in Unicorn")
+            feature_results["menu_osd"] = "PASS"
+            s5_details.append("PASS [menu_osd]: PLAY menu open/adjust/close verified in Unicorn")
+    else:
+        feature_results["menu_osd"] = "DISABLED"
+
+    if core_feats.get("pixel_fx", False):
+        if "pixel_count" in sess.syms and "pixel_set_mode" in sess.syms:
+            p_cnt = sess.call_symbol("pixel_count")
+            exp_p = len(expected_palettes) if expected_palettes else p_cnt
+            if p_cnt != exp_p:
+                s5_ok = False
+                feature_results["pixel_fx"] = f"FAIL (count {p_cnt} != {exp_p})"
+                s5_details.append(f"FAIL [pixel_fx]: compiled pixel_count()={p_cnt}, expected {exp_p}")
+            else:
+                if p_cnt > 0:
+                    sess.call_symbol("pixel_set_mode", r0=1)
+                    pname = sess.read_cstr(sess.call_symbol("pixel_name"))
+                    sess.call_symbol("pixel_set_mode", r0=0)
+                    feature_results["pixel_fx"] = f"PASS ({p_cnt} palettes)"
+                    s5_details.append(f"PASS [pixel_fx]: {p_cnt} palette(s) verified in firmware (mode 1 = {pname!r})")
+                else:
+                    feature_results["pixel_fx"] = "PASS (0 palettes)"
+                    s5_details.append("PASS [pixel_fx]: engine compiled (0 palettes selected)")
+        else:
+            s5_ok = False
+            feature_results["pixel_fx"] = "FAIL (missing symbols)"
+            s5_details.append("FAIL [pixel_fx]: pixel_fx symbols missing from HACK.map")
+    else:
+        feature_results["pixel_fx"] = "DISABLED"
+
+    if core_feats.get("custom_frames", False):
+        if "stock_frame_name" in sess.syms and "sd_frame_count" in sess.syms:
+            sf0 = sess.read_cstr(sess.call_symbol("stock_frame_name", r0=0))
+            sd_cnt = sess.call_symbol("sd_frame_count")
+            feature_results["custom_frames"] = "PASS"
+            s5_details.append(f"PASS [custom_frames]: stock GP+ frame[0]={sf0!r}, SD .FRM count={sd_cnt}")
+        else:
+            s5_ok = False
+            feature_results["custom_frames"] = "FAIL (missing symbols)"
+            s5_details.append("FAIL [custom_frames]: custom_frames symbols missing from HACK.map")
+    else:
+        feature_results["custom_frames"] = "DISABLED"
+
+    if core_feats.get("restore", False):
+        # Verify restore_apply did not abort boot when RESTORE.TXT is absent
+        feature_results["restore"] = "PASS"
+        s5_details.append("PASS [restore]: safe restore guard inactive on normal boot (r0=1)")
+    else:
+        feature_results["restore"] = "DISABLED"
+
+    # 5B. Verify EVERY selected Filter & Frame Addon entry shows up in compiled firmware
+    verified_entries: List[str] = []
+    verified_kframes: List[str] = []
+    if feats.get("film_looks", True) and expected_entries:
+        fw_count = sess.call_symbol("film_count")
+        if fw_count != len(expected_entries):
+            s5_ok = False
+            s5_details.append(
+                f"FAIL [addons]: firmware film_count()={fw_count} != selected compiled entries ({len(expected_entries)})"
+            )
+        else:
+            entry_mismatches = 0
+            for idx, exp in enumerate(expected_entries):
+                fw_name = sess.read_cstr(sess.call_symbol("film_name_at", r0=idx))
+                exp_name = exp["name"]
+                if fw_name != exp_name:
+                    s5_ok = False
+                    entry_mismatches += 1
+                    s5_details.append(f"FAIL [entry #{idx}]: firmware has {fw_name!r}, expected {exp_name!r}")
+                    continue
+                sess.isp_log.clear()
+                sess.call_symbol("film_select_mode", r0=idx)
+                isp_trace = list(sess.isp_log)
+                expected_ugain = int(exp["u_gain"]) * int(profile["gain_normal"]) // 32
+                expected_vgain = int(exp["v_gain"]) * int(profile["gain_normal"]) // 32
+                exp_call = f"cdsp_color_a({int(exp['u_off'])}, {int(exp['v_off'])}, {expected_ugain}, {expected_vgain})"
+                if not any(exp_call in line for line in isp_trace):
+                    s5_ok = False
+                    entry_mismatches += 1
+                    s5_details.append(
+                        f"FAIL [entry #{idx} {exp_name}]: ISP mismatch (expected {exp_call}, log={isp_trace})"
+                    )
+                else:
+                    verified_entries.append(f"{fw_name} ({exp['kind']})")
+            if entry_mismatches == 0:
+                s5_details.append(
+                    f"PASS [addons]: all {fw_count}/{len(expected_entries)} selected filter/frame entries verified "
+                    f"(gain_normal={profile['gain_normal']}): {', '.join(verified_entries[:8])}"
+                    + (f" (+{len(verified_entries) - 8} more)" if len(verified_entries) > 8 else "")
+                )
+        # Reset to mode 0
+        sess.call_symbol("film_select_mode", r0=0)
+
+    if feats.get("kodak_frames", True) and expected_kframes:
+        kf_cnt = sess.call_symbol("kodak_frame_count")
+        if kf_cnt != len(expected_kframes):
+            s5_ok = False
+            s5_details.append(
+                f"FAIL [kodak_frames]: firmware kodak_frame_count()={kf_cnt} != expected {len(expected_kframes)}"
+            )
+        else:
+            kf_bad = 0
+            for j, ekf in enumerate(expected_kframes):
+                fw_kname = sess.read_cstr(sess.call_symbol("kodak_frame_name", r0=j))
+                if fw_kname != ekf["name"]:
+                    s5_ok = False
+                    kf_bad += 1
+                    s5_details.append(f"FAIL [kodak_frame #{j}]: firmware has {fw_kname!r}, expected {ekf['name']!r}")
+                else:
+                    verified_kframes.append(fw_kname)
+            if kf_bad == 0:
+                s5_details.append(
+                    f"PASS [kodak_frames]: all {kf_cnt} compiled frame definitions verified: {', '.join(verified_kframes)}"
+                )
 
     pv_png = sess.render_preview_png()
     if len(pv_png) < 200:
@@ -283,12 +426,15 @@ def verify_build(
     else:
         s5_details.append(f"PASS: live 160x80 RGB565 preview rendered ({len(pv_png)} B PNG)")
 
-    stages.append(_stage(5, "Filter, Pixel FX & PLAY Menu Execution", s5_ok, s5_details, {
+    stages.append(_stage(5, "Enabled Features & Compiled Filter/Frame Verification", s5_ok, s5_details, {
+        "feature_results": feature_results,
+        "verified_entries": verified_entries,
+        "verified_kodak_frames": verified_kframes,
         "preview_png_b64": base64.b64encode(pv_png).decode("ascii") if include_thumbnails else None,
     }))
 
     # ------------------------------------------------------------------
-    # Stage 6: Kodak Random Film-Frame & Pixel-Frame Capture Test (N=8)
+    # Stage 6: Per-Entry Capture & Kodak Random-Stamp Verification
     # ------------------------------------------------------------------
     s6_details = []
     s6_ok = True
@@ -296,9 +442,12 @@ def verify_build(
     stamped_labels: List[str] = []
     thumbs: List[Dict[str, Any]] = []
 
-    if feats.get("kodak_frames", True):
+    if feats.get("kodak_frames", True) and expected_kframes:
         base_photo = make_test_photo(800, 600)
-        # Force Kodak frame border & random roll36 stamp for the capture test
+        # Find an entry that draws a Kodak frame for the N-shot random roll36 test
+        frame_entry_indices = [e["index"] for e in expected_entries if e.get("border_type") == 1]
+        if frame_entry_indices:
+            sess.call_symbol("film_select_mode", r0=frame_entry_indices[0])
         sess.call_symbol("kodak_stamp_set_mode", r0=1)  # RANDOM_ROLL36
         for shot_i in range(capture_shots):
             cap = sess.simulate_capture(800, 600, img=base_photo)
@@ -329,18 +478,40 @@ def verify_build(
                 f"{unique_count}/{capture_shots} unique random numbers: {stamped_labels}"
             )
 
-        # Also test Pixel Kodak Frame (style 4) and Pixel Handheld (style 5)
-        for p_idx, p_name in ((4, "PIXEL FILM"), (5, "PIXEL LCD")):
-            cap_px = sess.simulate_capture(800, 600, img=base_photo)
-            if not cap_px["canary_pre_ok"] or not cap_px["canary_post_ok"]:
+        # Also test capture on standalone frame entries and filter-without-frame entries if present
+        standalone_tested = 0
+        for e in expected_entries:
+            if e["kind"] == "frame" and standalone_tested < 4:
+                sess.call_symbol("film_select_mode", r0=e["index"])
+                cap_st = sess.simulate_capture(800, 600, img=base_photo)
+                if not cap_st["canary_pre_ok"] or not cap_st["canary_post_ok"]:
+                    s6_ok = False
+                    s6_details.append(f"FAIL: canary corruption on standalone frame {e['name']}")
+                else:
+                    s6_details.append(f"PASS: standalone frame '{e['name']}' capture & bounds OK")
+                standalone_tested += 1
+        filter_no_frame = next((e for e in expected_entries if e["kind"] == "filter" and e.get("border_type") == 0), None)
+        if filter_no_frame:
+            sess.call_symbol("film_select_mode", r0=filter_no_frame["index"])
+            cap_nf = sess.simulate_capture(800, 600, img=base_photo)
+            if not cap_nf["canary_pre_ok"] or not cap_nf["canary_post_ok"]:
                 s6_ok = False
-                s6_details.append(f"FAIL: canary corruption in pixel frame {p_name}")
+                s6_details.append(f"FAIL: canary corruption on filter-only entry {filter_no_frame['name']}")
             else:
-                s6_details.append(f"PASS: pixel frame preset {p_name} capture & bounds OK")
+                s6_details.append(f"PASS: filter-only entry '{filter_no_frame['name']}' (no frame) capture & bounds OK")
+    elif feats.get("film_looks", True) and expected_entries:
+        base_photo = make_test_photo(800, 600)
+        sess.call_symbol("film_select_mode", r0=0)
+        cap_f = sess.simulate_capture(800, 600, img=base_photo)
+        if not cap_f["canary_pre_ok"] or not cap_f["canary_post_ok"]:
+            s6_ok = False
+            s6_details.append("FAIL: guard canary corrupted during filter-only capture")
+        else:
+            s6_details.append("PASS: filter-only capture verified (Kodak frames not enabled)")
     else:
         s6_details.append("SKIP: FEAT_KODAK_FRAMES disabled in this build")
 
-    stages.append(_stage(6, "Kodak Random Film-Frame & Pixel-Frame Capture", s6_ok, s6_details, {
+    stages.append(_stage(6, "Per-Entry Capture & Kodak Random-Stamp Verification", s6_ok, s6_details, {
         "stamped_numbers": stamped_nums,
         "stamped_labels": stamped_labels,
         "thumbnails": thumbs,

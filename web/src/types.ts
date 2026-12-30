@@ -1,3 +1,38 @@
+export interface DependencyItem {
+  id: string;
+  name: string;
+  required_for: string;
+  present: boolean;
+  path: string | null;
+  install_command: string;
+}
+
+export interface StockFirmwareCheck {
+  profile_id: string;
+  display_name: string;
+  sensor: string;
+  sha1_fw: string;
+  present: boolean;
+  path: string | null;
+}
+
+export interface HealthReport {
+  ok: boolean;
+  version: string;
+  profiles: number;
+  frozen: boolean;
+  platform: string;
+  arm_toolchain_available: boolean;
+  data_dir: string;
+  stock_dir: string;
+  dependencies: DependencyItem[];
+  missing_dependencies: string[];
+  stock_firmware: StockFirmwareCheck[];
+  missing_stock_profiles: string[];
+  all_ready: boolean;
+  setup_command: string;
+}
+
 export interface ProfileSummary {
   id: string;
   display_name: string;
@@ -60,6 +95,26 @@ export interface KodakFrameCfg {
   suffix: string;
 }
 
+export interface CompiledEntryMeta {
+  index: number;
+  name: string;
+  kind: "filter" | "frame";
+  u_off: number;
+  v_off: number;
+  u_gain: number;
+  v_gain: number;
+  border_type: number;
+  border_idx: number;
+  frame_name: string;
+}
+
+export interface BuildPipelineMeta {
+  core_features: Record<string, boolean>;
+  compiled_entries: CompiledEntryMeta[];
+  compiled_kodak_frames: { index: number; name: string; style: number; stamp_mode: number }[];
+  compiled_palettes: { index: number; name: string; block_scale: number; bayer_size: number }[];
+}
+
 export interface BuildManifest {
   studio_version: string;
   profile_id: string;
@@ -79,6 +134,7 @@ export interface BuildManifest {
   jpeg_quality: string;
   uvc_webcam: boolean;
   features: Record<string, boolean>;
+  pipeline?: BuildPipelineMeta;
   files: Record<string, { bytes: number; sha256: string }>;
 }
 

@@ -6,7 +6,7 @@
 
 #define STUDIO_DAT_VERSION 1
 
-#define MAX_STUDIO_FILMS          24
+#define MAX_STUDIO_FILMS          32
 #define MAX_STUDIO_PALETTES       16
 #define MAX_STUDIO_KODAK_FRAMES   16
 #define MAX_STUDIO_CUSTOM_FRAMES  16

@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.0.1-alpha] - 2026-12-29
 
+### Added
+- **Charmera Studio Doctor (`studio/server.py`, `web/src/pages/DoctorPage.tsx`, `web/src/App.tsx`):**
+  - Renamed the startup check prompt to **Charmera Studio Doctor** and added a dedicated **Studio Doctor** tab (`GET /api/doctor` & `GET /api/health`).
+  - Checks both ARM7TDMI toolchain dependencies (`arm-none-eabi-gcc`, `arm-none-eabi-binutils` with platform-specific copyable setup command) and per-version stock firmware ROMs (`v006_sp140a`, `v008_sp140a`, `v012_ov9732`) with inline `Select .bin` file pickers per version, **Recheck**, and a persisted **"Do not show next time"** checkbox.
+- **Pipeline Methodology for Modular Features & Filter/Frame Addons (`studio/compiler.py`, `firmware/mods/film_looks.c`, `studio/verifier.py`, `web/src/pages/BuilderPage.tsx`, `web/src/pages/EmulatorPage.tsx`):**
+  - Redesigned the build flow into a 2-stage pipeline: **Step 1** applies selected core firmware features (`menu_osd`, `themes`, `ux_tweaks`, `pixel_fx`, `custom_frames`, `restore`); **Step 2** appends each selected film filter (configured per-entry with or without a frame) and each selected standalone Kodak/Pixel frame (without a color filter) directly to `STUDIO.DAT` (bumped `MAX_STUDIO_FILMS` to 32, zero combinatorial explosion).
+  - Updated `BuilderPage` with clear subcategories (**Step 1 · Core Firmware Features** and **Step 2 · Filter & Frame Addons** with Film Filters, Standalone Frames, and Pixel Palettes sub-tabs) and updated `EmulatorPage` to list the build's exact compiled entries.
+  - Upgraded `studio/verifier.py` Stage 5 & 6 to test every enabled core feature individually and verify every selected filter/frame entry appears in the compiled ARM7TDMI firmware (`film_count`, `film_name_at`, scaled ISP chroma gains, `kodak_frame_count`, `kodak_frame_name`, and guard-canary captures).
+
 ### Fixed
 - **Viewport auto-scaling & scrollbar-free resize (`web/src/App.tsx`, `web/src/styles.css`, `studio/desktop_app.py`):**
   - Wrapped the Studio UI in a viewport-locked `.viewport-frame` (`overflow: hidden`) with dynamic `ResizeObserver` / `MutationObserver` auto-scaling (`transform: scale(...)` clamped `0.25–1.35`) so every tab adapts smoothly to window resizes with no horizontal or vertical scrollbars.

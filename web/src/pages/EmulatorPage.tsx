@@ -32,10 +32,14 @@ export default function EmulatorPage({
   const [busy, setBusy] = useState(false);
 
   const [frameIdx, setFrameIdx] = useState(0);
+  const [filmMode, setFilmMode] = useState<number | undefined>(undefined);
   const [stampMode, setStampMode] = useState(1);
   const [pixelMode, setPixelMode] = useState(0);
 
   const activeBuild = builds.find((b) => b.build_id === activeBuildId);
+  const compiledEntries = activeBuild?.manifest.pipeline?.compiled_entries || [];
+  const compiledFrames = activeBuild?.manifest.pipeline?.compiled_kodak_frames || [];
+  const compiledPalettes = activeBuild?.manifest.pipeline?.compiled_palettes || [];
   const neededProfileId = targetProfile || activeBuild?.manifest.profile_id || "";
   const neededProfile = profiles.find((p) => p.id === neededProfileId);
 
@@ -84,6 +88,7 @@ export default function EmulatorPage({
         session_id: sessionId,
         width: 800,
         height: 600,
+        film_mode: filmMode,
         kodak_frame_idx: frameIdx,
         stamp_mode: stampMode,
         pixel_mode: pixelMode,
@@ -187,12 +192,28 @@ export default function EmulatorPage({
         <div className="card">
           <h2>Full GP420 ARM Capture Preview (800×600)</h2>
           <div className="field-row">
+            {compiledEntries.length > 0 && (
+              <label className="field">
+                Compiled Mode ({compiledEntries.length})
+                <select
+                  value={filmMode ?? ""}
+                  onChange={(e) => setFilmMode(e.target.value === "" ? undefined : Number(e.target.value))}
+                >
+                  <option value="">Current camera mode</option>
+                  {compiledEntries.map((ce) => (
+                    <option key={ce.index} value={ce.index}>
+                      {ce.index}: {ce.name} ({ce.kind === "frame" ? "Frame Only" : ce.frame_name ? `Filter + ${ce.frame_name}` : "Filter Only"})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="field">
               Kodak / Pixel Frame
               <select value={frameIdx} onChange={(e) => setFrameIdx(Number(e.target.value))}>
-                {kodakFrames.map((f, i) => (
-                  <option key={i} value={i}>
-                    {i}: {f.name}
+                {(compiledFrames.length > 0 ? compiledFrames : kodakFrames.map((f, i) => ({ index: i, name: f.name }))).map((f) => (
+                  <option key={f.index} value={f.index}>
+                    {f.index}: {f.name}
                   </option>
                 ))}
               </select>
@@ -211,9 +232,9 @@ export default function EmulatorPage({
               Pixel FX
               <select value={pixelMode} onChange={(e) => setPixelMode(Number(e.target.value))}>
                 <option value={0}>Off</option>
-                {palettes.map((p, i) => (
-                  <option key={i} value={i + 1}>
-                    {i + 1}: {p.name}
+                {(compiledPalettes.length > 0 ? compiledPalettes : palettes.map((p, i) => ({ index: i, name: p.name }))).map((p) => (
+                  <option key={p.index} value={p.index + 1}>
+                    {p.index + 1}: {p.name}
                   </option>
                 ))}
               </select>

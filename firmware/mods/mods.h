@@ -51,6 +51,7 @@ void film_select_mode(int mode);
 int  film_current_mode(void);
 int  film_count(void);
 const char *film_current_name(void);
+const char *film_name_at(int idx);
 const StudioFilmLook *film_get(int idx);
 void film_set_param(int param, int delta);
 int  film_get_param(int param);

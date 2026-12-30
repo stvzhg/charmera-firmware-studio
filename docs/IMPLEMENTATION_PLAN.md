@@ -50,9 +50,9 @@ charmera-firmware-studio/
 │   ├── photo_id.py                  # Strict PICT*.JPG / AVI header template analyzer
 │   ├── camera_detect.py             # USB, SD card, multi-photo & SENSOR.TXT I²C detector
 │   ├── fingerprint.py               # Multi-region SHA/SUM32 & sensor-table firmware verifier
-│   ├── server.py                    # FastAPI REST API + static GUI server
+│   ├── server.py                    # FastAPI REST API (incl. /api/doctor & pipeline build) + static GUI server
 │   └── cli.py                       # CLI commands (serve, build, verify, detect, fingerprint, profile-dump, identify)
-├── web/                             # React + TypeScript + Vite Studio GUI (8 tabs)
+├── web/                             # React + TypeScript + Vite Studio GUI (9 tabs incl. Studio Doctor)
 └── tests/                           # Automated pytest suite across v006, v008_test & v012
 ```
 

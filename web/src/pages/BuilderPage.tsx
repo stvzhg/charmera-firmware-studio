@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { fingerprintFirmware, identifyPhoto, runBuild } from "../api";
 import type {
   BuildRecord,
@@ -29,14 +29,12 @@ interface Props {
   onGoEmulator: (buildId: string) => void;
 }
 
-const FEATURE_META: { key: string; label: string; desc: string }[] = [
-  { key: "film_looks", label: "Film Looks Engine", desc: "16 built-in + custom STUDIO.DAT looks" },
-  { key: "pixel_fx", label: "Bayer Pixelizer & Grain", desc: "4x4/8x8 ordered dither, LUT, lottery, grain" },
-  { key: "kodak_frames", label: "Kodak Random-Stamp Frames", desc: "35mm rebates, pixel frames, DX barcode" },
-  { key: "custom_frames", label: "Stock GP+ & SD .FRM Frames", desc: "STRIP/DESKTOP/STICKERS/1987 + custom PNGs" },
+const CORE_FEATURE_META: { key: string; label: string; desc: string }[] = [
   { key: "menu_osd", label: "In-Camera PLAY Menu", desc: "Quick OSD controls in Photo mode" },
   { key: "themes", label: "13+ UI Themes", desc: "Yellow/Azure/Mint/GB Green/Custom" },
-  { key: "ux_tweaks", label: "UX Tweaks", desc: "Boot mode, sound mutes, flash, burst" },
+  { key: "ux_tweaks", label: "UX Tweaks", desc: "Boot mode, sound mutes, flash, burst, keys" },
+  { key: "pixel_fx", label: "Bayer Pixelizer & Grain", desc: "4x4/8x8 ordered dither, LUT, lottery, grain" },
+  { key: "custom_frames", label: "Stock GP+ & SD .FRM Engine", desc: "STRIP/DESKTOP/STICKERS/1987 + custom PNGs" },
   { key: "restore", label: "Safe Factory Restore", desc: "Zero-write SD restore trigger" },
 ];
 
@@ -65,19 +63,51 @@ export default function BuilderPage({
   const [bootMode, setBootMode] = useState(1);
   const [theme, setTheme] = useState(0);
   const [features, setFeatures] = useState<Record<string, boolean>>({
-    film_looks: true,
-    pixel_fx: true,
-    kodak_frames: true,
-    custom_frames: true,
     menu_osd: true,
     themes: true,
     ux_tweaks: true,
+    pixel_fx: true,
+    custom_frames: true,
     restore: true,
   });
+  const [selectedFilmIdx, setSelectedFilmIdx] = useState<number[]>([]);
+  const [filmFrameEnabled, setFilmFrameEnabled] = useState<Record<number, boolean>>({});
+  const [selectedFrameIdx, setSelectedFrameIdx] = useState<number[]>([]);
+  const [selectedPaletteIdx, setSelectedPaletteIdx] = useState<number[]>([]);
+  const [addonSubTab, setAddonSubTab] = useState<"filters" | "frames" | "palettes">("filters");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [idResult, setIdResult] = useState<Record<string, unknown> | null>(null);
   const [romCheckMsg, setRomCheckMsg] = useState("");
+
+  useEffect(() => {
+    if (films.length > 0 && selectedFilmIdx.length === 0) {
+      setSelectedFilmIdx(films.map((_, i) => i));
+      const frameMap: Record<number, boolean> = {};
+      films.forEach((f, i) => {
+        frameMap[i] = f.border_type !== 0;
+      });
+      setFilmFrameEnabled(frameMap);
+    }
+  }, [films]);
+
+  useEffect(() => {
+    if (kodakFrames.length > 0 && selectedFrameIdx.length === 0) {
+      // Default: select Pixel Film & Pixel LCD standalone frames as examples
+      setSelectedFrameIdx(kodakFrames.map((_, i) => i));
+    }
+  }, [kodakFrames]);
+
+  useEffect(() => {
+    if (palettes.length > 0 && selectedPaletteIdx.length === 0) {
+      setSelectedPaletteIdx(palettes.map((_, i) => i));
+    }
+  }, [palettes]);
+
+  const toggleIndex = (list: number[], idx: number, setter: (next: number[]) => void) => {
+    if (list.includes(idx)) setter(list.filter((x) => x !== idx));
+    else setter([...list, idx].sort((a, b) => a - b));
+  };
 
   const handlePhotoId = async (file?: File) => {
     if (!file) return;
@@ -121,17 +151,42 @@ export default function BuilderPage({
     setBusy(true);
     setError("");
     try {
+      // Pipeline Step 2: collect selected film filters (preserving per-entry frame toggle) & standalone frames
+      const chosenFilms = selectedFilmIdx
+        .filter((i) => i >= 0 && i < films.length)
+        .map((i) => {
+          const f = films[i];
+          const wantsFrame = filmFrameEnabled[i] ?? f.border_type !== 0;
+          return {
+            ...f,
+            border_type: wantsFrame ? (f.border_type || 1) : 0,
+          };
+        });
+      const chosenStandaloneFrames = selectedFrameIdx
+        .filter((i) => i >= 0 && i < kodakFrames.length)
+        .map((i) => kodakFrames[i]);
+      const chosenPalettes = features.pixel_fx
+        ? selectedPaletteIdx.filter((i) => i >= 0 && i < palettes.length).map((i) => palettes[i])
+        : [];
+
       const created = await runBuild({
         profile_id: selectedProfile,
         build_all_1987: buildAll && !stagedRom,
         uploaded_rom_id: stagedRom ? stagedRom.uploaded_rom_id : undefined,
         jpeg_quality: jpegQuality,
         uvc_webcam: uvcWebcam,
-        features,
+        features: {
+          ...features,
+          film_looks: chosenFilms.length > 0 || chosenStandaloneFrames.length > 0,
+          kodak_frames:
+            chosenStandaloneFrames.length > 0 ||
+            chosenFilms.some((f) => f.border_type === 1),
+        },
         ini_settings: { boot_mode: bootMode, theme, mute_click: 1, stamp_mode: 1 },
-        films,
-        palettes,
+        films: chosenFilms,
+        palettes: chosenPalettes,
         kodak_frames: kodakFrames,
+        standalone_frames: chosenStandaloneFrames,
       });
       onBuildsCreated(created);
     } catch (e) {
@@ -249,9 +304,17 @@ export default function BuilderPage({
 
       <div className="grid-2">
         <div className="card">
-          <h2>2. Modular Features (`HACK.BIN` + `STUDIO.DAT`)</h2>
+          <h2>
+            <span>2. Modular Pipeline (`HACK.BIN` + `STUDIO.DAT`)</span>
+            <span className="badge ok">
+              {Object.values(features).filter(Boolean).length} features → {selectedFilmIdx.length} filters +{" "}
+              {selectedFrameIdx.length} frames
+            </span>
+          </h2>
+
+          <h3 style={{ marginTop: 4 }}>Step 1 · Core Firmware Features</h3>
           <div className="toggle-grid">
-            {FEATURE_META.map((f) => (
+            {CORE_FEATURE_META.map((f) => (
               <label key={f.key} className="toggle-item">
                 <input
                   type="checkbox"
@@ -268,7 +331,182 @@ export default function BuilderPage({
             ))}
           </div>
 
-          <h3>Flash & Default Options</h3>
+          <h3>Step 2 · Filter &amp; Frame Addons (Appended to `STUDIO.DAT`)</h3>
+          <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 0, marginBottom: 8 }}>
+            Each checked filter (with or without its frame) and each checked standalone frame (no
+            filter) is appended directly as its own selectable camera mode — no combinatorial
+            multiplication.
+          </p>
+
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+            <button
+              type="button"
+              className={`btn ${addonSubTab === "filters" ? "primary" : ""}`}
+              style={{ padding: "5px 10px", fontSize: 12 }}
+              onClick={() => setAddonSubTab("filters")}
+            >
+              Film Filters ({selectedFilmIdx.length}/{films.length})
+            </button>
+            <button
+              type="button"
+              className={`btn ${addonSubTab === "frames" ? "primary" : ""}`}
+              style={{ padding: "5px 10px", fontSize: 12 }}
+              onClick={() => setAddonSubTab("frames")}
+            >
+              Standalone Frames ({selectedFrameIdx.length}/{kodakFrames.length})
+            </button>
+            {features.pixel_fx && (
+              <button
+                type="button"
+                className={`btn ${addonSubTab === "palettes" ? "primary" : ""}`}
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={() => setAddonSubTab("palettes")}
+              >
+                Pixel Palettes ({selectedPaletteIdx.length}/{palettes.length})
+              </button>
+            )}
+          </div>
+
+          {addonSubTab === "filters" && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSelectedFilmIdx(films.map((_, i) => i))}
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSelectedFilmIdx([])}
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="toggle-grid" style={{ maxHeight: 190, overflowY: "auto" }}>
+                {films.map((f, i) => {
+                  const checked = selectedFilmIdx.includes(i);
+                  const withFrame = filmFrameEnabled[i] ?? f.border_type !== 0;
+                  const kname = kodakFrames[f.border_idx]?.name || `Frame #${f.border_idx}`;
+                  return (
+                    <div
+                      key={`${f.name}-${i}`}
+                      className="toggle-item"
+                      style={{ justifyContent: "space-between", padding: "6px 8px", fontSize: 12 }}
+                    >
+                      <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleIndex(selectedFilmIdx, i, setSelectedFilmIdx)}
+                        />
+                        <span style={{ fontWeight: 600 }}>{f.name}</span>
+                      </label>
+                      {checked && (
+                        <button
+                          type="button"
+                          className={`badge ${withFrame ? "ok" : ""}`}
+                          style={{ cursor: "pointer", border: "1px solid var(--border)" }}
+                          title="Toggle whether this filter entry includes its frame"
+                          onClick={() =>
+                            setFilmFrameEnabled((prev) => ({ ...prev, [i]: !withFrame }))
+                          }
+                        >
+                          {withFrame ? `+ ${kname}` : "No Frame"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {addonSubTab === "frames" && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSelectedFrameIdx(kodakFrames.map((_, i) => i))}
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSelectedFrameIdx([])}
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="toggle-grid" style={{ maxHeight: 190, overflowY: "auto" }}>
+                {kodakFrames.map((kf, i) => (
+                  <label key={`${kf.name}-${i}`} className="toggle-item" style={{ padding: "6px 8px", fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={selectedFrameIdx.includes(i)}
+                      onChange={() => toggleIndex(selectedFrameIdx, i, setSelectedFrameIdx)}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{kf.name}</div>
+                      <div style={{ fontSize: 10, color: "var(--muted)" }}>
+                        Frame only (no color filter) · {kf.emulsion}
+                      </div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {addonSubTab === "palettes" && features.pixel_fx && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSelectedPaletteIdx(palettes.map((_, i) => i))}
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSelectedPaletteIdx([])}
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="toggle-grid" style={{ maxHeight: 190, overflowY: "auto" }}>
+                {palettes.map((pal, i) => (
+                  <label key={`${pal.name}-${i}`} className="toggle-item" style={{ padding: "6px 8px", fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={selectedPaletteIdx.includes(i)}
+                      onChange={() => toggleIndex(selectedPaletteIdx, i, setSelectedPaletteIdx)}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{pal.name}</div>
+                      <div style={{ fontSize: 10, color: "var(--muted)" }}>
+                        {pal.block_scale}×{pal.block_scale} · {pal.colors.length} colors
+                      </div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <h3>Flash &amp; Default Options</h3>
           <div className="field-row">
             <label className="field">
               JPEG Quality

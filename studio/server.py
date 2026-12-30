@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import platform
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -100,6 +101,7 @@ class BuildRequest(BaseModel):
     films: Optional[List[Dict[str, Any]]] = None
     palettes: Optional[List[Dict[str, Any]]] = None
     kodak_frames: Optional[List[Dict[str, Any]]] = None
+    standalone_frames: Optional[List[Dict[str, Any]]] = None
     custom_theme: Optional[Dict[str, str]] = None
 
 
@@ -139,22 +141,83 @@ class EmuCaptureRequest(BaseModel):
     kodak_frame_idx: Optional[int] = None
     stamp_mode: Optional[int] = None
     pixel_mode: Optional[int] = None
+    film_mode: Optional[int] = None
+
+
+def _collect_dependencies() -> Dict[str, Any]:
+    """Check required external toolchain dependencies and return platform install guidance."""
+    sys_name = platform.system().lower()
+    if sys_name == "darwin":
+        arm_cmd = "brew install arm-none-eabi-gcc"
+    elif sys_name == "linux":
+        arm_cmd = "sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi"
+    else:
+        arm_cmd = "Install Arm GNU Toolchain (arm-none-eabi-gcc) and add its bin/ directory to PATH"
+
+    deps: List[Dict[str, Any]] = []
+    for tool_id, tool_key, label, required_for in (
+        ("arm_gcc", "gcc", "arm-none-eabi-gcc", "Compile ARM7TDMI custom firmware & loader"),
+        ("arm_binutils", "objcopy", "arm-none-eabi-binutils (objcopy/ld)", "Link & convert firmware ELF binaries"),
+    ):
+        try:
+            path = find_arm_tool(tool_key)
+            present = True
+            found_path: Optional[str] = str(path)
+        except FileNotFoundError:
+            present = False
+            found_path = None
+        deps.append({
+            "id": tool_id,
+            "name": label,
+            "required_for": required_for,
+            "present": present,
+            "path": found_path,
+            "install_command": arm_cmd,
+        })
+
+    missing = [d for d in deps if not d["present"]]
+    setup_commands = list(dict.fromkeys(d["install_command"] for d in missing))
+    setup_command = " && ".join(setup_commands)
+    arm_ok = all(d["present"] for d in deps)
+
+    # Check stock firmware ROMs for every non-template hardware profile
+    stock_firmware: List[Dict[str, Any]] = []
+    for pid, p in load_profiles(include_templates=False).items():
+        rom = find_stock_rom(pid)
+        stock_firmware.append({
+            "profile_id": pid,
+            "display_name": p.get("display_name", pid),
+            "sensor": p.get("sensor", "UNKNOWN"),
+            "sha1_fw": p.get("sha1_fw", ""),
+            "present": rom is not None,
+            "path": str(rom) if rom is not None else None,
+        })
+    missing_stock = [s["profile_id"] for s in stock_firmware if not s["present"]]
+
+    return {
+        "platform": sys_name,
+        "arm_toolchain_available": arm_ok,
+        "dependencies": deps,
+        "missing_dependencies": [d["id"] for d in missing],
+        "stock_firmware": stock_firmware,
+        "missing_stock_profiles": missing_stock,
+        "all_ready": len(missing) == 0 and len(missing_stock) == 0,
+        "setup_command": setup_command,
+        "stock_dir": str(data_root() / "stock-firmware"),
+    }
 
 
 @app.get("/api/health")
+@app.get("/api/doctor")
 def health() -> Dict[str, Any]:
-    try:
-        find_arm_tool("gcc")
-        arm_ok = True
-    except FileNotFoundError:
-        arm_ok = False
+    dep_info = _collect_dependencies()
     return {
         "ok": True,
         "version": __version__,
         "profiles": len(load_profiles()),
         "frozen": is_frozen(),
-        "arm_toolchain_available": arm_ok,
         "data_dir": str(data_root()),
+        **dep_info,
     }
 
 
@@ -354,6 +417,7 @@ def api_build(req: BuildRequest) -> Dict[str, Any]:
                 films=req.films,
                 palettes=req.palettes,
                 kodak_frames=req.kodak_frames,
+                standalone_frames=req.standalone_frames,
                 custom_theme=req.custom_theme,
             )
             manifest = compile_build(cfg)
@@ -559,6 +623,7 @@ def api_emu_start(req: EmuStartRequest) -> Dict[str, Any]:
         "session_id": sid,
         "profile_id": pid,
         "boot": boot,
+        "pipeline": manifest.get("pipeline", {}),
         "lcd_png_b64": base64.b64encode(lcd_png).decode("ascii"),
     }
 
@@ -586,6 +651,8 @@ def api_emu_capture(req: EmuCaptureRequest) -> Dict[str, Any]:
     sess = _SESSIONS.get(req.session_id)
     if not sess:
         raise HTTPException(status_code=404, detail="Emulator session expired")
+    if req.film_mode is not None and "film_select_mode" in sess.syms:
+        sess.call_symbol("film_select_mode", r0=req.film_mode)
     if req.kodak_frame_idx is not None and "kodak_frame_set_index" in sess.syms:
         sess.call_symbol("kodak_frame_set_index", r0=req.kodak_frame_idx)
     if req.stamp_mode is not None and "kodak_stamp_set_mode" in sess.syms:

@@ -3,6 +3,7 @@ import type {
   DetectBatchReport,
   FilmLook,
   FirmwareFingerprintReport,
+  HealthReport,
   KodakFrameCfg,
   PixelPalette,
   PreviewImageInfo,
@@ -13,6 +14,18 @@ import type {
 } from "./types";
 
 const jsonHeaders = { "Content-Type": "application/json" };
+
+export async function fetchHealth(): Promise<HealthReport> {
+  const r = await fetch("/api/health");
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function fetchDoctor(): Promise<HealthReport> {
+  const r = await fetch("/api/doctor");
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
 
 export async function fetchDefaults(): Promise<{
   films: FilmLook[];
@@ -239,6 +252,7 @@ export async function triggerEmuCapture(payload: {
   kodak_frame_idx?: number;
   stamp_mode?: number;
   pixel_mode?: number;
+  film_mode?: number;
 }) {
   const r = await fetch("/api/emulator/capture", {
     method: "POST",

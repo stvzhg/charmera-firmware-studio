@@ -13,10 +13,37 @@ HAS_ARM_GCC = shutil.which("arm-none-eabi-gcc") is not None or Path("/opt/homebr
 client = TestClient(app)
 
 
-def test_health_and_profiles():
+def test_health_and_profiles(monkeypatch: pytest.MonkeyPatch):
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json()["ok"] is True
+    body = r.json()
+    assert body["ok"] is True
+    assert isinstance(body["dependencies"], list)
+    assert len(body["dependencies"]) >= 1
+    assert isinstance(body["missing_dependencies"], list)
+    assert isinstance(body["stock_firmware"], list)
+    assert len(body["stock_firmware"]) >= 3
+    assert isinstance(body["missing_stock_profiles"], list)
+    assert isinstance(body["all_ready"], bool)
+    assert isinstance(body["setup_command"], str)
+
+    r_doc = client.get("/api/doctor")
+    assert r_doc.status_code == 200
+    assert r_doc.json()["stock_firmware"] == body["stock_firmware"]
+
+    # Simulate missing ARM toolchain and verify install command is returned
+    import studio.server as server_mod
+
+    def _missing_tool(name: str):
+        raise FileNotFoundError(f"Missing arm-none-eabi-{name}")
+
+    monkeypatch.setattr(server_mod, "find_arm_tool", _missing_tool)
+    r_miss = client.get("/api/health")
+    assert r_miss.status_code == 200
+    miss = r_miss.json()
+    assert miss["arm_toolchain_available"] is False
+    assert "arm_gcc" in miss["missing_dependencies"]
+    assert miss["setup_command"]
 
     rp = client.get("/api/profiles")
     assert rp.status_code == 200
